@@ -133,7 +133,7 @@ def cmd_optimize(a) -> None:
 
 def cmd_convert(a) -> None:
     from .convert import convert
-    n_in, n_out = convert(a.input, a.out, a.format, a.tz, a.label, 5, a.in_minutes)
+    n_in, n_out = convert(a.input, a.out, a.format, a.tz, a.label, 5, a.in_minutes, a.histdata_tz)
     print(f"read {n_in} bars from {len(a.input)} file(s), wrote {n_out} 5m bars to {a.out}")
 
 
@@ -168,6 +168,8 @@ def main(argv: list[str] | None = None) -> None:
     v.add_argument("--tz", default="America/New_York", help="zone for naive timestamps (generic / Dukascopy 'Local time')")
     v.add_argument("--label", choices=["open", "close"], default="open")
     v.add_argument("--in-minutes", type=int, default=1, help="bar size of the input (generic format only)")
+    v.add_argument("--histdata-tz", default="America/New_York",
+                   help="clock of HistData files; NSXUSD follows New York time, use EST for a fixed UTC-5 clock")
     v.set_defaults(fn=cmd_convert)
 
     s = sub.add_parser("synth", help="write synthetic random-walk data for testing")

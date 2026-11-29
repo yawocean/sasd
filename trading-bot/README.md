@@ -52,7 +52,8 @@ Kibot, or a NinjaTrader / TradingView export.
 ```bash
 # Dukascopy website export (USA 100 / USATECH.IDX-USD, 1m, BID, GMT), several chunks at once
 python3 -m sweep_shift convert --input duka_*.csv --out nas100_5m.csv
-# HistData.com NSXUSD ASCII M1 monthly files (fixed EST, handled automatically)
+# HistData.com NSXUSD ASCII M1 files. Their clock was checked to be New York time with DST
+# (not the fixed EST their docs claim); --histdata-tz EST switches to a fixed clock
 python3 -m sweep_shift convert --input DAT_ASCII_NSXUSD_M1_*.csv --out nas100_5m.csv
 ```
 

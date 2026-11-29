@@ -44,5 +44,7 @@ def test_histdata_fixed_est_and_merge(tmp_path):
     assert (n_in, n_out) == (3, 2)
     bars = load_csv(out)
     assert bars[0].ts.strftime("%m-%d %H:%M") == "03-04 08:00" and bars[0].high == 102
-    # HistData is EST all year: 08:00 EST in July = 09:00 EDT
-    assert bars[1].ts.strftime("%m-%d %H:%M %z") == "07-01 09:00 -0400"
+    # default: file clock is New York time with daylight saving
+    assert bars[1].ts.strftime("%m-%d %H:%M %z") == "07-01 08:00 -0400"
+    convert([summer], out, histdata_tz="EST")          # fixed UTC-5 clock option
+    assert load_csv(out)[0].ts.strftime("%m-%d %H:%M %z") == "07-01 09:00 -0400"

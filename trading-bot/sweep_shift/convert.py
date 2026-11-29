@@ -15,9 +15,13 @@ from .bars import ET, Bar, load_csv, resample, write_csv
 # Dukascopy web export: "30.11.2023 00:00:00.000" optionally followed by " GMT-0500"
 _DUKA_TS = re.compile(
     r"^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?: GMT([+-])(\d{2}):?(\d{2}))?$")
-# HistData ASCII M1: "20230102 180000;open;high;low;close;volume", EST without daylight saving
+# HistData ASCII M1: "20230102 180000;open;high;low;close;volume".
+# HistData documents its clock as EST without daylight saving, but NSXUSD files checked on
+# 2025-2026 data follow New York time WITH daylight saving (Sunday reopen at 18:00 and the 09:30
+# cash-open volatility spike sit at the same clock time in winter and summer). Default is
+# therefore America/New_York; pass histdata_tz="EST" for a fixed UTC-5 clock.
 _HIST_ROW = re.compile(r"^\d{8} \d{6};")
-HISTDATA_TZ = timezone(timedelta(hours=-5))
+HISTDATA_TZ = "America/New_York"
 
 
 def sniff(path: str | Path) -> str:
@@ -63,7 +67,8 @@ def _read_dukascopy(path: Path, tz: str) -> list[Bar]:
     return out
 
 
-def _read_histdata(path: Path) -> list[Bar]:
+def _read_histdata(path: Path, tz: str = HISTDATA_TZ) -> list[Bar]:
+    zone = ZoneInfo(tz)
     out = []
     with open(path, newline="") as fh:
         for line in fh:
@@ -71,29 +76,29 @@ def _read_histdata(path: Path) -> list[Bar]:
             if not line:
                 continue
             ts_raw, o, h, l, c, *rest = line.split(";")
-            ts = datetime.strptime(ts_raw, "%Y%m%d %H%M%S").replace(tzinfo=HISTDATA_TZ).astimezone(ET)
+            ts = datetime.strptime(ts_raw, "%Y%m%d %H%M%S").replace(tzinfo=zone).astimezone(ET)
             out.append(Bar(ts, float(o), float(h), float(l), float(c), float(rest[0]) if rest else 0.0))
     return out
 
 
 def read_any(path: str | Path, fmt: str = "auto", tz: str = "America/New_York", label: str = "open",
-             in_minutes: int = 1) -> list[Bar]:
+             in_minutes: int = 1, histdata_tz: str = HISTDATA_TZ) -> list[Bar]:
     path = Path(path)
     fmt = sniff(path) if fmt == "auto" else fmt
     if fmt == "dukascopy":
         return _read_dukascopy(path, tz)
     if fmt == "histdata":
-        return _read_histdata(path)
+        return _read_histdata(path, histdata_tz)
     return load_csv(path, tz=tz, label=label, bar_minutes=in_minutes)
 
 
 def convert(inputs: list[str | Path], out: str | Path, fmt: str = "auto",
             tz: str = "America/New_York", label: str = "open", minutes: int = 5,
-            in_minutes: int = 1) -> tuple[int, int]:
+            in_minutes: int = 1, histdata_tz: str = HISTDATA_TZ) -> tuple[int, int]:
     """Merge inputs, de-duplicate, resample to `minutes`, write CSV. Returns (rows in, bars out)."""
     merged: dict[datetime, Bar] = {}
     for p in inputs:
-        for b in read_any(p, fmt, tz, label, in_minutes):
+        for b in read_any(p, fmt, tz, label, in_minutes, histdata_tz):
             merged[b.ts] = b
     bars = [merged[k] for k in sorted(merged)]
     five = resample(bars, minutes)
