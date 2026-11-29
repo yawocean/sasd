@@ -47,6 +47,19 @@ naive (zone from `--tz`), or unix epoch. Every 5m slot from 08:00 to 11:30 ET mu
 the day is skipped as `data_gap`. Sources include your futures broker, Databento, FirstRate Data,
 Kibot, or a NinjaTrader / TradingView export.
 
+**Free data via manual browser downloads**, merged and resampled by `convert`:
+
+```bash
+# Dukascopy website export (USA 100 / USATECH.IDX-USD, 1m, BID, GMT), several chunks at once
+python3 -m sweep_shift convert --input duka_*.csv --out nas100_5m.csv
+# HistData.com NSXUSD ASCII M1 monthly files (fixed EST, handled automatically)
+python3 -m sweep_shift convert --input DAT_ASCII_NSXUSD_M1_*.csv --out nas100_5m.csv
+```
+
+Both are Nasdaq-100 cash-index CFD proxies, not the NQ contract. Intraday structure is close,
+but prices differ by the futures basis. Dukascopy's script API blocks automated downloads, so
+use the website.
+
 **News** CSV with `datetime,event[,impact]` (ET unless offset given), for example:
 
 ```

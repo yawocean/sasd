@@ -131,6 +131,12 @@ def cmd_optimize(a) -> None:
     print(format_full(f"UNTOUCHED out-of-sample: {oos_d[0]} .. {oos_d[-1]}", oos))
 
 
+def cmd_convert(a) -> None:
+    from .convert import convert
+    n_in, n_out = convert(a.input, a.out, a.format, a.tz, a.label, 5, a.in_minutes)
+    print(f"read {n_in} bars from {len(a.input)} file(s), wrote {n_out} 5m bars to {a.out}")
+
+
 def cmd_synth(a) -> None:
     bars = synthetic_bars(days=a.days, seed=a.seed)
     write_csv(bars, a.out)
@@ -154,6 +160,15 @@ def main(argv: list[str] | None = None) -> None:
     _common(o)
     o.add_argument("--min-trades", type=int, default=30)
     o.set_defaults(fn=cmd_optimize)
+
+    v = sub.add_parser("convert", help="merge vendor exports (Dukascopy web, HistData, generic) into 5m ET CSV")
+    v.add_argument("--input", nargs="+", required=True, help="one or more files, e.g. monthly downloads")
+    v.add_argument("--out", required=True)
+    v.add_argument("--format", choices=["auto", "dukascopy", "histdata", "generic"], default="auto")
+    v.add_argument("--tz", default="America/New_York", help="zone for naive timestamps (generic / Dukascopy 'Local time')")
+    v.add_argument("--label", choices=["open", "close"], default="open")
+    v.add_argument("--in-minutes", type=int, default=1, help="bar size of the input (generic format only)")
+    v.set_defaults(fn=cmd_convert)
 
     s = sub.add_parser("synth", help="write synthetic random-walk data for testing")
     s.add_argument("--out", required=True)
