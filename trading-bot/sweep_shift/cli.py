@@ -155,6 +155,58 @@ def cmd_convert(a) -> None:
     print(f"read {n_in} bars from {len(a.input)} file(s), wrote {n_out} 5m bars to {a.out}")
 
 
+def cmd_alerts(a) -> None:
+    from .fomc import fomc_events
+    from .live import (ConsoleNotifier, ListNotifier, MultiNotifier, NtfyNotifier, SignalBot,
+                       TelegramNotifier, fetch_yahoo, replay, run_live)
+    from .presets import silver_bullet, v1
+
+    base = Params(instrument=a.instrument, risk_pct=a.risk_pct, starting_equity=a.equity)
+    if a.strategy == "v1":
+        sessions = [v1(base)]
+    elif a.strategy == "silver_bullet":
+        base = replace(base, max_daily_loss_r=2.0)
+        sessions = silver_bullet(base)
+    else:
+        sessions = [base]
+    news = load_news(a.news, tz=a.tz) if a.news else fomc_events()
+
+    targets = []
+    if a.ntfy_topic:
+        targets.append(NtfyNotifier(a.ntfy_topic, a.ntfy_server))
+    if a.telegram_chat:
+        targets.append(TelegramNotifier(a.telegram_chat))
+    notifier = MultiNotifier(*targets)
+    if not targets and not a.replay:
+        print("WARNING: no --ntfy-topic or --telegram-chat given, alerts only print here.\n")
+
+    if a.test_notify:
+        notifier.send("Sweep&Shift test", "If you see this on your phone, alerts work.", "high", "white_check_mark")
+        return
+
+    label = a.symbol.replace("=F", "")
+    if a.replay:
+        sink = ListNotifier() if a.quiet else ConsoleNotifier()
+        bot = SignalBot(sessions, base, sink, a.equity, news, verbose=a.verbose, symbol_label=label)
+        bars = load_csv(a.replay, tz=a.tz)
+        if a.replay_from:
+            bars = [b for b in bars if b.ts.date().isoformat() >= a.replay_from]
+        if a.replay_to:
+            bars = [b for b in bars if b.ts.date().isoformat() <= a.replay_to]
+        replay(bot, bars)
+        if a.quiet:
+            for t, m, _ in sink.sent:
+                print(f"{t}: {m}")
+        return
+
+    bot = SignalBot(sessions, base, notifier, a.equity, news, verbose=a.verbose, symbol_label=label)
+    print(f"Signal bot: {a.strategy} on {a.symbol} (free Yahoo data, ~10 min delayed). Ctrl+C to stop.")
+    try:
+        run_live(bot, lambda: fetch_yahoo(a.symbol), a.interval)
+    except KeyboardInterrupt:
+        print("stopped")
+
+
 def cmd_synth(a) -> None:
     bars = synthetic_bars(days=a.days, seed=a.seed)
     write_csv(bars, a.out)
@@ -189,6 +241,27 @@ def main(argv: list[str] | None = None) -> None:
     v.add_argument("--histdata-tz", default="America/New_York",
                    help="clock of HistData files; NSXUSD follows New York time, use EST for a fixed UTC-5 clock")
     v.set_defaults(fn=cmd_convert)
+
+    al = sub.add_parser("alerts", help="phone alert bot: signals only, never places orders")
+    al.add_argument("--strategy", choices=["v1", "spec", "silver_bullet"], default="v1",
+                    help="v1 = research pick (default). silver_bullet = 3 windows/day, EXPERIMENTAL, not yet backtested")
+    al.add_argument("--symbol", default="NQ=F", help="Yahoo symbol (NQ=F, ES=F)")
+    al.add_argument("--instrument", choices=sorted(INSTRUMENTS), default="MNQ", help="contract used for sizing")
+    al.add_argument("--equity", type=float, default=50_000.0, help="your (paper) account size for sizing")
+    al.add_argument("--risk-pct", type=float, default=0.5)
+    al.add_argument("--ntfy-topic", help="ntfy topic name (pick a long random one)")
+    al.add_argument("--ntfy-server", default="https://ntfy.sh")
+    al.add_argument("--telegram-chat", help="Telegram chat id (token from TELEGRAM_TOKEN env var)")
+    al.add_argument("--news", help="CSV of high-impact events (default: built-in FOMC 2023-2026)")
+    al.add_argument("--tz", default="America/New_York")
+    al.add_argument("--verbose", action="store_true", help="also alert on sweeps and armed setups")
+    al.add_argument("--interval", type=int, default=60, help="seconds between data polls")
+    al.add_argument("--test-notify", action="store_true", help="send one test push and exit")
+    al.add_argument("--replay", help="CSV of 5m bars: run them through the bot to preview alerts")
+    al.add_argument("--replay-from", help="YYYY-MM-DD")
+    al.add_argument("--replay-to", help="YYYY-MM-DD")
+    al.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
+    al.set_defaults(fn=cmd_alerts)
 
     s = sub.add_parser("synth", help="write synthetic random-walk data for testing")
     s.add_argument("--out", required=True)

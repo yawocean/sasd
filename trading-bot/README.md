@@ -151,6 +151,35 @@ How it differs from the Python engine:
 
 The script has not been compiled here. If TradingView shows an error, copy it back.
 
+## Phone alerts bot (free)
+
+`python3 -m sweep_shift alerts` polls free Yahoo 5m data (`NQ=F`, about 10 min delayed), runs the
+strategy and pushes signals to your phone. It never places orders.
+
+1. Install the **ntfy** app (iOS / Android) and subscribe to a topic with a long random name,
+   e.g. `nq-alerts-7f3k9q2m`. Anyone who knows the name can read it.
+2. Test: `python3 -m sweep_shift alerts --ntfy-topic nq-alerts-7f3k9q2m --test-notify`
+3. Run on trading days, with the computer awake:
+   `python3 -m sweep_shift alerts --ntfy-topic nq-alerts-7f3k9q2m --equity 10000`
+
+Alerts:
+- **ENTER** (side, contracts, ~price, SL, TP)
+- **CLOSE NOW** at the time exit, sent as an urgent push
+- stop / target hit
+- with `--verbose`, also sweeps and armed setups
+
+Defaults:
+- Strategy: `--strategy v1`. `spec` is the original rules; `silver_bullet` is experimental.
+- FOMC days 2023–2026 are skipped (built-in list). Use `--news` to pass your own CSV.
+
+Preview without waiting for the market:
+`python3 -m sweep_shift alerts --replay bars_5m.csv --replay-from 2026-04-01 --replay-to 2026-04-30`
+
+Telegram instead of ntfy: set the `TELEGRAM_TOKEN` environment variable and pass `--telegram-chat <id>`.
+
+Because the data is delayed, every alert shows the bar time and how old the data is. A late
+entry is worse than the backtest. For timely signals you need a real-time feed.
+
 ## Going to paper / live
 
 `Session` is bar-driven (`on_bar` → state machine), so the same logic can run on a live 5m feed.
