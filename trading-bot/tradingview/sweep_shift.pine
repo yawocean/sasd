@@ -162,6 +162,8 @@ if inPM
     psl := na(psl) ? low : math.min(psl, low)
 else if state == S_IDLE and mins >= winStart
     state := skipToday or na(psh) ? S_DONE : S_WATCH
+    if na(psh) and not skipToday
+        label.new(bar_index, high, "no premarket bars: use a futures chart (MNQ1!, NQ1!)", style = label.style_label_down, size = size.small, color = color.orange, textcolor = color.black)
 
 // ───────────────────────────── state machine
 int  sd = sweepDir(psh, psl, minSweepTk * tick)
