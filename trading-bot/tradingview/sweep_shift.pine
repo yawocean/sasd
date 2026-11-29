@@ -2,8 +2,8 @@
 // Sweep & Shift  —  research / paper trading only. Not financial advice.
 // TradingView port of trading-bot/sweep_shift (Python). Use a 5-minute chart of
 // NQ1!, MNQ1!, ES1! or MES1!. Set commission per contract in Properties to match yours.
-// Defaults = spec. Research preset "v1" (set in Inputs): Entry mode A, EQ filter OFF,
-// fixed target 2R, window 0930-1115, hard flat 12:00, FVG up to BOS + 4.
+// Preset "v1 research" (default): Entry mode A, EQ filter OFF, fixed target 2R,
+// window 0930-1115, hard flat 12:00, FVG up to BOS + 4. "spec / custom" uses the inputs.
 strategy("Sweep & Shift [research]", shorttitle = "Sweep&Shift", overlay = true,
      initial_capital = 50000, default_qty_type = strategy.fixed, default_qty_value = 1,
      pyramiding = 0, process_orders_on_close = true, slippage = 1,
@@ -13,11 +13,13 @@ strategy("Sweep & Shift [research]", shorttitle = "Sweep&Shift", overlay = true,
 const string TZ = "America/New_York"
 
 // ───────────────────────────── inputs
+preset = input.string("v1 research", "Preset", options = ["v1 research", "spec / custom"], tooltip = "v1 research overrides: Entry mode A, EQ filter off, 2R target, window 0930-1115, hard flat 12:00, FVG up to BOS + 4. Choose 'spec / custom' to use the inputs below.")
+bool isV1 = preset == "v1 research"
 gS = "Sessions (ET)"
 pmSess  = input.session("0800-0925", "Premarket (key levels)", group = gS)
-winSess = input.session("0930-1100", "Window for new setups", group = gS)
-flatHH  = input.int(11, "Hard flat hour", group = gS)
-flatMM  = input.int(30, "Hard flat minute", group = gS)
+winSessIn = input.session("0930-1100", "Window for new setups", group = gS)
+flatHHIn  = input.int(11, "Hard flat hour", group = gS)
+flatMMIn  = input.int(30, "Hard flat minute", group = gS)
 
 gD = "Definitions"
 swingN     = input.int(2, "swing_n", minval = 1, group = gD)
@@ -26,25 +28,34 @@ bosTimeout = input.int(12, "bos_timeout (bars)", minval = 1, group = gD)
 dispMult   = input.float(1.2, "disp_mult", step = 0.1, group = gD)
 dispLen    = input.int(20, "Displacement lookback (bars)", minval = 1, group = gD)
 minFvgTk   = input.int(2, "min_fvg_ticks", minval = 1, group = gD)
-fvgConfirm = input.int(2, "FVG may form up to BOS + n bars", minval = 0, group = gD)
+fvgConfirmIn = input.int(2, "FVG may form up to BOS + n bars", minval = 0, group = gD)
 freezeBars = input.int(2, "Freeze point_0 after n bars w/o new extreme", minval = 1, group = gD)
 
 gE = "Entry / exit"
-entryMode  = input.string("A", "Entry mode", options = ["A", "B"], tooltip = "A = push-out close beyond FVG. B = OTE limit order.", group = gE)
+entryModeIn  = input.string("A", "Entry mode", options = ["A", "B"], tooltip = "A = push-out close beyond FVG. B = OTE limit order.", group = gE)
 entryFib   = input.float(0.705, "Mode B entry fib", options = [0.62, 0.705, 0.79], group = gE)
 pbTimeout  = input.int(10, "pullback_timeout (bars)", minval = 1, group = gE)
 stopBuffer = input.float(2.0, "stop_buffer (points)", group = gE)
 minRR      = input.float(2.0, "min_rr", step = 0.1, group = gE)
 riskPct    = input.float(0.5, "Risk per trade (% equity)", step = 0.1, minval = 0.05, maxval = 5, group = gE)
 useBE      = input.bool(false, "Move stop to breakeven at +1R", group = gE)
-eqFilter   = input.bool(true, "EQ filter (longs below EQ, shorts above)", tooltip = "Research preset v1: OFF", group = gE)
-targetR    = input.float(0.0, "Fixed target in R (0 = opposite premarket level)", minval = 0, step = 0.5, tooltip = "Research preset v1: 2", group = gE)
+eqFilterIn   = input.bool(true, "EQ filter (longs below EQ, shorts above)", tooltip = "Research preset v1: OFF", group = gE)
+targetRIn    = input.float(0.0, "Fixed target in R (0 = opposite premarket level)", minval = 0, step = 0.5, tooltip = "Research preset v1: 2", group = gE)
 
 gR = "Risk / news"
 maxWeekR  = input.float(3.0, "max_weekly_loss (R) -> pause rest of week", group = gR)
 skipDates = input.text_area("2023-11-01,2023-12-13,2024-01-31,2024-03-20,2024-05-01,2024-06-12,2024-07-31,2024-09-18,2024-11-07,2024-12-18,2025-01-29,2025-03-19,2025-05-07,2025-06-18,2025-07-30,2025-09-17,2025-10-29,2025-12-10,2026-01-28,2026-03-18,2026-04-29,2026-06-17,2026-07-29,2026-09-16,2026-10-28,2026-12-09", "Skip days yyyy-mm-dd (FOMC prefilled; add CPI / NFP)", group = gR)
 
 showFib = input.bool(true, "Show EQ / OTE lines", group = "Display")
+
+// effective settings (preset overrides)
+string winSess    = isV1 ? "0930-1115" : winSessIn
+int    flatHH     = isV1 ? 12 : flatHHIn
+int    flatMM     = isV1 ? 0 : flatMMIn
+int    fvgConfirm = isV1 ? 4 : fvgConfirmIn
+string entryMode  = isV1 ? "A" : entryModeIn
+bool   eqFilter   = isV1 ? false : eqFilterIn
+float  targetR    = isV1 ? 2.0 : targetRIn
 
 if timeframe.period != "5"
     runtime.error("Sweep & Shift is defined on 5-minute bars. Switch the chart to 5m.")
@@ -337,7 +348,7 @@ if enterA
         tRisk := risk
         riskDollars := qty * risk * syminfo.pointvalue
         beDone := false
-        alert(syminfo.ticker + " Sweep&Shift: ENTER " + (dir == 1 ? "LONG" : "SHORT") + " " + str.tostring(qty) + " @ " + str.tostring(close) + " stop " + str.tostring(stopPx) + " target " + str.tostring(tgt), alert.freq_once_per_bar_close)
+        alert(syminfo.ticker + " Sweep&Shift: ENTER " + (dir == 1 ? "LONG" : "SHORT") + " " + str.tostring(qty) + " @ market (~" + str.tostring(close, format.mintick) + ") | STOP " + str.tostring(stopPx, format.mintick) + " | TARGET " + str.tostring(tgt, format.mintick) + " | close at " + str.tostring(flatHH) + ":" + (flatMM < 10 ? "0" : "") + str.tostring(flatMM) + " ET if still open", alert.freq_once_per_bar_close)
 
 // Mode B: (re)price the resting limit for the next bar, or cancel
 if placeB
@@ -364,6 +375,8 @@ if placeB
 
 // hard flat
 if not inPM and state != S_DONE and state != S_IDLE and endMins >= flatMins
+    if strategy.position_size != 0
+        alert(syminfo.ticker + " Sweep&Shift: TIME EXIT - close your " + (strategy.position_size > 0 ? "LONG" : "SHORT") + " now at market and cancel its stop/target", alert.freq_once_per_bar_close)
     strategy.close_all(comment = "hard flat")
     strategy.cancel_all()
     state := S_DONE
