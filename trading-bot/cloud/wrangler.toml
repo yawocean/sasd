@@ -1,0 +1,19 @@
+name = "sweep-shift-bot"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# run every minute; the code itself only acts on weekdays 09:25-12:10 ET
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "STORE"
+id = "dbb32a3f60694da494c061be56f1c171"
+
+[vars]
+SYMBOL = "QQQ"
+RISK_PCT = "0.5"
+
+# secrets (set with `wrangler secret put`): NTFY_TOPIC, STATUS_TOKEN
+# Alpaca paper keys are pasted by the owner at /setup?token=<STATUS_TOKEN> and stored in STORE.

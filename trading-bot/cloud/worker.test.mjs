@@ -122,3 +122,46 @@ test("weekends and FOMC days do nothing", async () => {
   assert.equal(fomc.idle, "FOMC day");
   assert.equal(f.calls.filter((c) => c.path.startsWith("/v2/orders")).length, 0);
 });
+
+import worker from "./worker.js";
+
+function fakeKV() {
+  const m = new Map();
+  return { m, get: async (k, type) => (m.has(k) ? (type === "json" ? JSON.parse(m.get(k)) : m.get(k)) : null),
+           put: async (k, v) => { m.set(k, v); } };
+}
+
+test("no keys yet: bot waits quietly", async () => {
+  const f = fakeAlpaca();
+  const log = await tick({ NTFY_TOPIC: "t", STORE: fakeKV() }, utc("10:31"));
+  assert.match(log.idle, /waiting for Alpaca keys/);
+  assert.equal(f.calls.filter((c) => c.path.startsWith("/v2/")).length, 0);
+});
+
+test("setup page: wrong token shows nothing", async () => {
+  const r = await worker.fetch(new Request("https://bot.example/setup?token=nope"), { STATUS_TOKEN: "tok" });
+  assert.equal(await r.text(), "Sweep & Shift bot: ok\n");
+});
+
+test("setup page saves verified paper keys and they get used", async () => {
+  const f = fakeAlpaca();
+  const kv = fakeKV();
+  const env = { STATUS_TOKEN: "tok", NTFY_TOPIC: "t", STORE: kv };
+  const form = new FormData(); form.set("key_id", "PKTEST"); form.set("secret", "sec");
+  const r = await worker.fetch(new Request("https://bot.example/setup?token=tok", { method: "POST", body: form }), env);
+  assert.match(await r.text(), /Connected/);
+  assert.deepEqual(JSON.parse(kv.m.get("alpaca")), { id: "PKTEST", secret: "sec" });
+  const log = await tick(env, utc("10:31"));
+  assert.ok(log.placed, "order placed with stored keys");
+});
+
+test("setup page rejects keys the paper API refuses", async () => {
+  fakeAlpaca();
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "forbidden" }), { status: 403 });
+  const kv = fakeKV();
+  const form = new FormData(); form.set("key_id", "AKLIVE"); form.set("secret", "x");
+  const r = await worker.fetch(new Request("https://bot.example/setup?token=tok", { method: "POST", body: form }),
+    { STATUS_TOKEN: "tok", STORE: kv });
+  assert.match(await r.text(), /Keys rejected/);
+  assert.equal(kv.m.size, 0);
+});

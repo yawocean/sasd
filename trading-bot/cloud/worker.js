@@ -5,9 +5,10 @@
 // PAPER ONLY: the trading URL is hard-coded to paper-api.alpaca.markets.
 // Research / paper trading only. Not financial advice.
 //
-// Secrets (Cloudflare dashboard → Worker → Settings → Variables and Secrets):
-//   ALPACA_KEY_ID, ALPACA_SECRET_KEY   — Alpaca PAPER keys
-// Plain vars (set at deploy): NTFY_TOPIC, STATUS_TOKEN, SYMBOL (QQQ), RISK_PCT (0.5)
+// Setup: open https://<worker>/setup?token=<STATUS_TOKEN> and paste your Alpaca PAPER keys; they are
+// checked against the paper API and stored in the STORE KV namespace. (Worker secrets
+// ALPACA_KEY_ID / ALPACA_SECRET_KEY also work and take priority.)
+// Secrets set at deploy: NTFY_TOPIC, STATUS_TOKEN. Optional vars: SYMBOL (QQQ), RISK_PCT (0.5).
 
 // ════════════════════════════ strategy engine (port of sweep_shift/strategy.py)
 export const LONG = 1, SHORT = -1;
@@ -305,12 +306,19 @@ export const FOMC = new Set([
 const PAPER = "https://paper-api.alpaca.markets";
 const DATA = "https://data.alpaca.markets";
 
-function alpacaHeaders(env) {
-  if (!env.ALPACA_KEY_ID || !env.ALPACA_SECRET_KEY) throw new Error("Alpaca keys not set (ALPACA_KEY_ID / ALPACA_SECRET_KEY)");
-  return { "APCA-API-KEY-ID": env.ALPACA_KEY_ID, "APCA-API-SECRET-KEY": env.ALPACA_SECRET_KEY, "Content-Type": "application/json" };
+export async function getKeys(env) {
+  if (env.ALPACA_KEY_ID && env.ALPACA_SECRET_KEY) return { id: env.ALPACA_KEY_ID, secret: env.ALPACA_SECRET_KEY };
+  if (env.STORE) {
+    const v = await env.STORE.get("alpaca", "json");
+    if (v && v.id && v.secret) return v;
+  }
+  return null;
 }
-async function alpaca(env, base, path, init = {}) {
-  const r = await fetch(base + path, { ...init, headers: { ...alpacaHeaders(env), ...(init.headers || {}) } });
+async function alpaca(env, base, path, init = {}, keys = null) {
+  const k = keys || env.__keys || (await getKeys(env));
+  if (!k) throw new Error("Alpaca keys not set: open /setup?token=...");
+  const headers = { "APCA-API-KEY-ID": k.id, "APCA-API-SECRET-KEY": k.secret, "Content-Type": "application/json" };
+  const r = await fetch(base + path, { ...init, headers: { ...headers, ...(init.headers || {}) } });
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -365,6 +373,9 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
     return { ...log, idle: "FOMC day" };
   }
 
+  const keys = await getKeys(env);
+  if (!keys) return { ...log, idle: "waiting for Alpaca keys: open /setup" };
+  env = { ...env, __keys: keys };
   const acct = await alpaca(env, PAPER, "/v2/account");
   if (!acct.ok) throw new Error(`account ${acct.status}: ${JSON.stringify(acct.data).slice(0, 200)}`);
   const equity = Number(acct.data.equity);
@@ -456,6 +467,7 @@ export default {
     if (!env.STATUS_TOKEN || url.searchParams.get("token") !== env.STATUS_TOKEN) {
       return new Response("Sweep & Shift bot: ok\n", { headers: { "content-type": "text/plain" } });
     }
+    if (url.pathname === "/setup") return setupPage(req, env, url);
     if (url.pathname === "/test") {
       await push(env, "Sweep&Shift test", "If you see this, phone alerts work.", "high", "white_check_mark");
       return new Response("test push sent\n");
@@ -468,3 +480,41 @@ export default {
     }
   },
 };
+
+// ════════════════════════════ setup page (paste Alpaca PAPER keys once)
+const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function page(title, inner) {
+  return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title><style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px 16px;background:#0f1115;color:#e8e8ea}
+h1{font-size:22px}label{display:block;margin:14px 0 4px}input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #333;background:#1a1d24;color:#fff;font-size:16px}
+button{margin-top:18px;width:100%;padding:14px;border:0;border-radius:8px;background:#3b82f6;color:#fff;font-size:17px;font-weight:600}
+.ok{color:#4ade80}.err{color:#f87171}.small{color:#9ca3af;font-size:14px}a{color:#93c5fd}</style></head><body>${inner}</body></html>`,
+    { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+export async function setupPage(req, env, url) {
+  const tok = esc(url.searchParams.get("token"));
+  if (req.method === "POST") {
+    const f = await req.formData();
+    const k = { id: String(f.get("key_id") || "").trim(), secret: String(f.get("secret") || "").trim() };
+    if (!k.id || !k.secret) return page("Setup", `<h1>Missing a key</h1><p class="err">Fill in both fields.</p><p><a href="/setup?token=${tok}">Back</a></p>`);
+    const r = await alpaca(env, PAPER, "/v2/account", {}, k);
+    if (!r.ok) {
+      return page("Setup", `<h1 class="err">Keys rejected</h1><p>Alpaca's <b>paper</b> API said ${r.status}. Use keys from the <b>Paper Trading</b> dashboard (live keys won't work here).</p><p><a href="/setup?token=${tok}">Try again</a></p>`);
+    }
+    if (!env.STORE) return page("Setup", `<h1 class="err">Storage missing</h1><p>The STORE KV binding is not configured.</p>`);
+    await env.STORE.put("alpaca", JSON.stringify(k));
+    await push(env, "Sweep&Shift connected", `Alpaca paper account linked (equity $${Number(r.data.equity).toFixed(0)}). Bot trades QQQ on paper, weekdays 09:30-12:00 ET.`, "default", "white_check_mark");
+    return page("Connected", `<h1 class="ok">✅ Connected</h1><p>Paper account equity: <b>$${esc(Number(r.data.equity).toFixed(2))}</b></p>
+<p>The bot now runs every minute on its own. You'll get phone pushes at 09:25 ET (levels), on any entry, and at 12:00 ET.</p>
+<p class="small">Status: <a href="/?token=${tok}">open status</a> · Test push: <a href="/test?token=${tok}">send test</a></p>`);
+  }
+  const have = await getKeys(env);
+  return page("Bot setup", `<h1>Sweep &amp; Shift bot setup</h1>
+<p>${have ? '<span class="ok">Keys already saved.</span> Paste new ones to replace them.' : "Paste your Alpaca <b>Paper Trading</b> API keys. They are checked and stored in your own Cloudflare account."}</p>
+<form method="post" action="/setup?token=${tok}">
+<label>API Key ID</label><input name="key_id" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+<label>Secret Key</label><input name="secret" type="password" autocomplete="off" required>
+<button type="submit">Save &amp; connect</button></form>
+<p class="small">Where: alpaca.markets → Paper Trading dashboard → API Keys → Generate New Keys.</p>`);
+}
