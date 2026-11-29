@@ -225,3 +225,39 @@ def test_fixed_r_target_variant():
     assert rec["target"] == pytest.approx(105 + 2 * 8)        # planned entry 105, risk 8 pts
     assert rec["planned_R"] == pytest.approx(2.0)
     assert rec["exit_reason"] == "target"
+
+
+def _shifted(bars, hours, price_off=0.0):
+    d = timedelta(hours=hours)
+    return [Bar(b.ts + d, b.open + price_off, b.high + price_off, b.low + price_off, b.close + price_off)
+            for b in bars]
+
+
+PM = dict(session_name="pm", premarket_start=datetime(2000, 1, 1, 13, 0).time(),
+          premarket_end=datetime(2000, 1, 1, 14, 25).time(), window_start=datetime(2000, 1, 1, 14, 30).time(),
+          window_end=datetime(2000, 1, 1, 16, 0).time(), hard_flat=datetime(2000, 1, 1, 16, 30).time())
+
+
+def test_multi_session_day_trades_twice():
+    am = scripted_day()
+    bars = am + _shifted(am, 5)
+    sessions = [Params(), replace(Params(), **PM)]
+    res = run_backtest(group_by_day(bars), Params(max_daily_loss_r=2.0), sessions=sessions)
+    assert [t["session"] for t in res.trades] == ["main", "pm"]
+    assert all(t["exit_reason"] == "target" for t in res.trades)
+
+
+def test_daily_loss_stop_skips_later_session():
+    am = scripted_day(overrides={"10:30": (105, 105.5, 96, 97)})        # first session loses ~1R
+    bars = am + _shifted(scripted_day(), 5)
+    sessions = [Params(), replace(Params(), **PM)]
+    res = run_backtest(group_by_day(bars), Params(max_daily_loss_r=1.0), sessions=sessions)
+    assert len(res.trades) == 1 and res.trades[0]["exit_reason"] == "stop"
+    assert ("daily_loss_stop" in [r for _, r in res.skipped_days])
+
+
+def test_silver_bullet_preset_windows():
+    from sweep_shift.presets import silver_bullet
+    s = silver_bullet(Params())
+    assert [x.session_name for x in s] == ["london", "ny_am", "ny_pm"]
+    assert all(x.premarket_end == x.window_start and x.window_start < x.window_end < x.hard_flat for x in s)

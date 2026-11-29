@@ -33,7 +33,7 @@ IN_TRADE = "IN_TRADE"
 DONE = "DONE"
 
 LOG_FIELDS = [
-    "date", "direction", "PSH", "PSL", "sweep_time", "sweep_extreme", "bos_time",
+    "date", "session", "direction", "PSH", "PSL", "sweep_time", "sweep_extreme", "bos_time",
     "structure_level", "fvg_top", "fvg_bottom", "fib_point_0", "fib_point_1",
     "pullback_depth_pct", "ifvg_confluence", "entry_mode", "entry_time", "entry",
     "stop", "target", "contracts", "planned_R", "result_R", "pnl", "exit_time",
@@ -245,7 +245,7 @@ class Session:
     # ------------------------------------------------------------ setup records
     def _new_record(self, bar: Bar) -> dict:
         rec = dict.fromkeys(LOG_FIELDS, "")
-        rec.update(date=bar.ts.date().isoformat(), direction="LONG" if self.dir == LONG else "SHORT",
+        rec.update(date=bar.ts.date().isoformat(), session=self.p.session_name, direction="LONG" if self.dir == LONG else "SHORT",
                    PSH=self.psh, PSL=self.psl, sweep_time=bar.ts.isoformat(),
                    sweep_extreme=self.p1, entry_mode=self.p.entry_mode)
         return rec

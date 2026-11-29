@@ -17,6 +17,7 @@ INSTRUMENTS: dict[str, tuple[float, float]] = {
 @dataclass(frozen=True)
 class Params:
     # market
+    session_name: str = "main"           # label in the setup log (multi-session strategies)
     instrument: str = "MNQ"
     tick_size: float = 0.25
     bar_minutes: int = 5
@@ -65,6 +66,7 @@ class Params:
 
     # risk limits
     max_daily_loss_r: float = 1.0
+    max_missing_bars: int = 0            # tolerated missing bar slots per session (1m data has holes)
     max_weekly_loss_r: float = 3.0
     starting_equity: float = 50_000.0
 
