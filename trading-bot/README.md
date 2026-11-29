@@ -90,6 +90,29 @@ It also counts why setups did not trade.
 
 `--log` writes every setup, traded or not, with all spec section 11 fields.
 
+## TradingView version
+
+`tradingview/sweep_shift.pine` is a Pine Script v6 port of the same rules.
+
+1. Open a **5-minute** chart of `MNQ1!`, `NQ1!`, `ES1!` or `MES1!`.
+2. Pine Editor → paste the file → **Add to chart**.
+3. In Properties, set commission (default $0.75 per contract per order, MNQ-like) and initial capital.
+4. In Inputs, add CPI / NFP dates to **Skip days**. FOMC 2023–2026 is prefilled.
+5. Strategy Tester shows the backtest on TradingView's data. The free plan loads only a few
+   weeks of 5m history, so use the Python backtester for the long test.
+6. For paper trading, create an alert on the strategy with "alert() function calls only". You get
+   alerts on sweep, BOS and entry (with qty, stop, target). Place the trade in TradingView
+   **Paper Trading**.
+
+How it differs from the Python engine:
+- TradingView's broker emulator decides the order of fills inside a bar. It does not assume the
+  stop fills first.
+- A Mode B limit can fill on the bar where the zone is marked.
+- No news blackout, IFVG flag or data-gap check (Pine cannot read a calendar file).
+- The displacement average may include the previous day's bars just after midnight.
+
+The script has not been compiled here. If TradingView shows an error, copy it back.
+
 ## Going to paper / live
 
 `Session` is bar-driven (`on_bar` → state machine), so the same logic can run on a live 5m feed.
