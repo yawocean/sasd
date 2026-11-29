@@ -1,0 +1,113 @@
+# Sweep & Shift bot
+
+> **Research and paper trading only. Not financial advice.** Backtests and paper results are
+> hypothetical. Most active traders lose money. Validate per section 12 of the spec before even
+> thinking about real money.
+
+A coded implementation of the *Sweep & Shift* spec for NQ / MNQ / ES / MES 5-minute bars:
+
+premarket high/low (08:00–09:25 ET) → **sweep** of a level with a close back inside →
+**break of structure** with displacement → **FVG** + fib / OTE → pullback entry
+(Mode A push-out or Mode B OTE limit) → stop beyond the sweep wick, target at the opposite level.
+
+Pure Python 3.10+ standard library. No install needed.
+
+## Why not the Alpaca + Claude MCP route
+
+Alpaca does not offer futures, so it cannot trade NQ/MNQ. Also, a strategy this mechanical
+(exact candle rules, 5m timing, tick math) belongs in deterministic code, not in an LLM deciding
+on each run. This repo gives you that code, as a backtester and bar-by-bar engine.
+
+## Quick start
+
+```bash
+cd trading-bot
+python3 -m pytest -q                                   # 16 tests, scripted long/short days
+
+# smoke test on random data (meaningless results, just proves it runs)
+python3 -m sweep_shift synth --out /tmp/synth.csv --days 500
+python3 -m sweep_shift backtest --data /tmp/synth.csv
+
+# real use
+python3 -m sweep_shift backtest --data mnq_5m.csv --news news.csv --log setups.csv
+python3 -m sweep_shift compare  --data mnq_5m.csv --news news.csv      # A vs B 0.62/0.705/0.79
+python3 -m sweep_shift optimize --data mnq_5m.csv --news news.csv      # tune on first 70%, test last 30%
+```
+
+Useful flags: `--instrument NQ|MNQ|ES|MES`, `--mode A|B`, `--entry-fib 0.705`, `--risk-pct 0.5`,
+`--equity 50000`, `--commission 0.75` (USD per contract per side), `--slippage-ticks 1`,
+`--breakeven`, `--partial`, `--split 0.7` (0 = no split), `--label close` if your timestamps mark
+the bar close, `--tz UTC` for naive UTC timestamps.
+
+## Data you need
+
+**Bars** CSV with `timestamp,open,high,low,close[,volume]`, 5-minute, ideally ≥ 2 years of a
+continuous (back-adjusted or properly rolled) contract. Timestamps can be ISO-8601 with offset,
+naive (zone from `--tz`), or unix epoch. Every 5m slot from 08:00 to 11:30 ET must exist, or
+the day is skipped as `data_gap`. Sources include your futures broker, Databento, FirstRate Data,
+Kibot, or a NinjaTrader / TradingView export.
+
+**News** CSV with `datetime,event[,impact]` (ET unless offset given), for example:
+
+```
+datetime,event,impact
+2025-03-12 08:30,CPI,high
+2025-03-07 08:30,NFP,high
+2025-03-19 14:00,FOMC,high
+```
+
+Days with any high-impact event are skipped (spec section 2). Use `--trade-news-days` to trade
+them anyway. The 2-min-before / 5-min-after entry blackout still applies.
+
+## How the spec was turned into code
+
+| Spec item | Implementation |
+|---|---|
+| Bar times | Bar **open** times, ET. Premarket = bars opening 08:00–09:20. Window = bars opening 09:30–10:55. |
+| Hard flat | At the close of the bar ending 11:30. |
+| Sweep | `low < PSL − 1 tick` and `close > PSL`, exactly as written. A close beyond = breakout, ignored. An outside bar sweeping both sides is ignored. |
+| Structure level | Most recent swing (strict, `swing_n` each side), already confirmed when the sweep bar closes (no look-ahead). No swing → setup dropped. |
+| New sweep while waiting for BOS | Most recent sweep wins: the setup restarts on it. |
+| BOS | First bar after the sweep that closes past structure **and** is displacement (body ≥ 1.2 × avg of prior 20 bodies). |
+| FVG | Waits until BOS + 2 bars. Picks the gap whose middle bar is closest to the BOS bar, ≥ 2 ticks. None → back to watching. |
+| Fib point_0 | Leg extreme since the sweep, frozen after 2 bars without a new extreme. |
+| Mode A | Touch of the FVG, then the first close beyond it. Filters checked on that bar; failing → day done (`skip_reason` logged). |
+| Mode B | Limit at `level(entry_fib)`, re-priced each bar from the previous bar's point_0 until frozen. Fills at the limit, or at the open if it gaps through. |
+| Fills | 1 tick slippage against you on **every** fill (entry, stop, target, flat). Commission per side. Stop assumed first if a bar hits stop and target. |
+| Sizing | `floor(equity × risk% / (risk pts × point value))`, compounding. 0 → skip, stop never widened. |
+| Risk limits | 1 trade per day. Weekly −3R pauses the rest of the ISO week. |
+| IFVG | Logged as `ifvg_confluence` (true/false). Not used as a filter. |
+| 15m context | `bars.resample(bars, 15)` is provided, but no spec rule uses it. |
+
+Not implemented: the optional previous-day and overnight extra levels, and the spread/latency
+check, since OHLC data carries no spread or latency.
+
+## Output
+
+The report gives win rate, avg win and loss, expectancy (R per trade, net of costs), total R,
+profit factor, max drawdown in R, trades per month, and breakdowns by weekday and by month.
+It also counts why setups did not trade.
+
+`--log` writes every setup, traded or not, with all spec section 11 fields.
+
+## Going to paper / live
+
+`Session` is bar-driven (`on_bar` → state machine), so the same logic can run on a live 5m feed.
+Doing that needs a broker adapter for real orders (bracket entry, stop and target, cancel at
+11:00, flatten at 11:30) on a **futures paper / sim account**, for example Tradovate or
+NinjaTrader sim, or IBKR paper. That adapter is not included.
+
+Follow the spec: ≥ 2 years backtest, out-of-sample check, ≥ 3 months paper with the same rules.
+
+## Layout
+
+```
+sweep_shift/params.py     parameters, instrument specs
+sweep_shift/bars.py       Bar, CSV loader, resample, synthetic data
+sweep_shift/news.py       economic calendar, blackout windows
+sweep_shift/strategy.py   Session state machine (the strategy)
+sweep_shift/backtest.py   day loop, skips, risk limits, setup log
+sweep_shift/report.py     stats and tables
+sweep_shift/cli.py        commands: backtest, compare, optimize, synth
+tests/test_strategy.py    scripted long, mirrored short, Mode B, filters, limits
+```
