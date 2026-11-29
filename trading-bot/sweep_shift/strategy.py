@@ -432,11 +432,14 @@ class Session:
     def _try_enter(self, planned: float, when: datetime) -> bool:
         p, d = self.p, self.dir
         eq = self._fib(0.5)
-        if d * (eq - planned) <= 0:
+        if self.p.eq_filter and d * (eq - planned) <= 0:
             return self._skip("not_in_discount" if d == LONG else "not_in_premium")
         stop = self.p1 - d * p.stop_buffer
-        target = self.psh if d == LONG else self.psl
         risk = abs(planned - stop)
+        if p.target_r is not None:                # variant: fixed-R target instead of opposite level
+            target = planned + d * p.target_r * risk
+        else:
+            target = self.psh if d == LONG else self.psl
         reward = d * (target - planned)
         if risk <= 0 or reward + 1e-9 < p.min_rr * risk:
             return self._skip("rr_below_min")

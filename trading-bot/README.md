@@ -104,6 +104,30 @@ It also counts why setups did not trade.
 
 `--log` writes every setup, traded or not, with all spec section 11 fields.
 
+## Research result: preset `v1`
+
+Tested on HistData NSXUSD 1m (a Nasdaq-100 CFD, used as a stand-in for NQ), Jan 2025 – Nov 2026,
+with May 2026 missing and FOMC days skipped.
+
+- **The spec as written made 0 trades in Mode A** in 22 months. Zone setups die on the EQ
+  filter, or, with that filter off, on R:R < 2, because the opposite premarket level is usually
+  too close.
+- 128 pre-registered variants were scored on the first 70% of days only. The pick was then
+  run once on the untouched last 30%.
+
+| | trades | win | expectancy | max DD |
+|---|---|---|---|---|
+| v1 in-sample (Jan 2025 – Mar 2026) | 16 | 69% | +0.35R (±0.22) | 1.0R |
+| v1 out-of-sample (Apr – Nov 2026) | 7 | 86% | +0.62R (±0.37) | 1.0R |
+
+`v1` = Mode A, EQ filter off, fixed 2R target, window to 11:15, hard flat 12:00, FVG up to BOS + 4.
+Run it with `--preset v1`.
+
+18 of its 23 trades exit at the 12:00 time stop, so the result depends on that rule.
+
+**Caveat:** 23 trades is far too few to call this an edge. The ± is one standard error, and the
+data is a CFD stand-in. Paper trade it; don't fund it.
+
 ## TradingView version
 
 `tradingview/sweep_shift.pine` is a Pine Script v6 port of the same rules.

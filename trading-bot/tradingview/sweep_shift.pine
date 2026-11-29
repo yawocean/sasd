@@ -2,6 +2,8 @@
 // Sweep & Shift  —  research / paper trading only. Not financial advice.
 // TradingView port of trading-bot/sweep_shift (Python). Use a 5-minute chart of
 // NQ1!, MNQ1!, ES1! or MES1!. Set commission per contract in Properties to match yours.
+// Defaults = spec. Research preset "v1" (set in Inputs): Entry mode A, EQ filter OFF,
+// fixed target 2R, window 0930-1115, hard flat 12:00, FVG up to BOS + 4.
 strategy("Sweep & Shift [research]", shorttitle = "Sweep&Shift", overlay = true,
      initial_capital = 50000, default_qty_type = strategy.fixed, default_qty_value = 1,
      pyramiding = 0, process_orders_on_close = true, slippage = 1,
@@ -35,6 +37,8 @@ stopBuffer = input.float(2.0, "stop_buffer (points)", group = gE)
 minRR      = input.float(2.0, "min_rr", step = 0.1, group = gE)
 riskPct    = input.float(0.5, "Risk per trade (% equity)", step = 0.1, minval = 0.05, maxval = 5, group = gE)
 useBE      = input.bool(false, "Move stop to breakeven at +1R", group = gE)
+eqFilter   = input.bool(true, "EQ filter (longs below EQ, shorts above)", tooltip = "Research preset v1: OFF", group = gE)
+targetR    = input.float(0.0, "Fixed target in R (0 = opposite premarket level)", minval = 0, step = 0.5, tooltip = "Research preset v1: 2", group = gE)
 
 gR = "Risk / news"
 maxWeekR  = input.float(3.0, "max_weekly_loss (R) -> pause rest of week", group = gR)
@@ -315,11 +319,11 @@ if startDir != 0
 // Mode A entry at this bar's close
 if enterA
     float stopPx = p1 - dir * stopBuffer
-    float tgt = dir == 1 ? psh : psl
     float risk = math.abs(close - stopPx)
+    float tgt = targetR > 0 ? close + dir * targetR * risk : dir == 1 ? psh : psl
     float reward = dir * (tgt - close)
     int   qty = risk > 0 ? math.floor(strategy.equity * riskPct / 100 / (risk * syminfo.pointvalue) + 1e-9) : 0
-    string why = dir * (fib(0.5) - close) <= 0 ? "not in discount/premium" : risk <= 0 or reward + 1e-9 < minRR * risk ? "R:R below min" : qty < 1 ? "size 0" : ""
+    string why = eqFilter and dir * (fib(0.5) - close) <= 0 ? "not in discount/premium" : risk <= 0 or reward + 1e-9 < minRR * risk ? "R:R below min" : qty < 1 ? "size 0" : ""
     if why != ""
         state := S_DONE
         label.new(bar_index, dir == 1 ? low : high, "skip: " + why, style = dir == 1 ? label.style_label_up : label.style_label_down, size = size.tiny, color = color.gray, textcolor = color.white)
@@ -339,8 +343,8 @@ if enterA
 if placeB
     lim := fib(entryFib)
     float stopB = p1 - dir * stopBuffer
-    float tgtB = dir == 1 ? psh : psl
     float riskB = math.abs(lim - stopB)
+    float tgtB = targetR > 0 ? lim + dir * targetR * riskB : dir == 1 ? psh : psl
     float rewardB = dir * (tgtB - lim)
     int   qtyB = riskB > 0 ? math.floor(strategy.equity * riskPct / 100 / (riskB * syminfo.pointvalue) + 1e-9) : 0
     bool  nextOut = endMins >= winEnd or bar_index + 1 - markBar > pbTimeout

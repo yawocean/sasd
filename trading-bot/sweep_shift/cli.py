@@ -5,6 +5,7 @@ import argparse
 import itertools
 import sys
 from dataclasses import replace
+from datetime import time
 
 from .backtest import run_backtest, split_days, write_log
 from .bars import group_by_day, load_csv, synthetic_bars, write_csv
@@ -33,15 +34,32 @@ def _common(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--partial", action="store_true", help="take 50%% at EQ of the PSH-PSL range")
     ap.add_argument("--trade-news-days", action="store_true",
                     help="do NOT skip high-impact days (blackout still applies)")
+    ap.add_argument("--no-eq-filter", action="store_true", help="variant: allow entries on either side of EQ")
+    ap.add_argument("--target-r", type=float, help="variant: fixed R-multiple target instead of opposite level")
+    ap.add_argument("--window-end", default="11:00", help="HH:MM, last bar open for new setups (exclusive)")
+    ap.add_argument("--hard-flat", default="11:30", help="HH:MM, flatten at bar ending at/after this time")
+    ap.add_argument("--fvg-confirm", type=int, default=2, help="FVG may form up to BOS + n bars")
+    ap.add_argument("--preset", choices=["spec", "v1"], default="spec",
+                    help="v1 = research pick: A, no EQ filter, 2R target, window 11:15, flat 12:00, fvg+4")
     ap.add_argument("--split", type=float, default=0.7,
                     help="in-sample fraction of days (0 or 1 = no split)")
+
+
+def _hm(s: str) -> time:
+    h, m = s.split(":")
+    return time(int(h), int(m))
 
 
 def _params(a) -> Params:
     p = Params(instrument=a.instrument, entry_mode=a.mode, entry_fib=a.entry_fib,
                risk_pct=a.risk_pct, starting_equity=a.equity, commission_per_side=a.commission,
                slippage_ticks=a.slippage_ticks, breakeven_at_1r=a.breakeven,
-               partial_at_range_eq=a.partial, skip_news_days=not a.trade_news_days)
+               partial_at_range_eq=a.partial, skip_news_days=not a.trade_news_days,
+               eq_filter=not a.no_eq_filter, target_r=a.target_r, window_end=_hm(a.window_end),
+               hard_flat=_hm(a.hard_flat), fvg_confirm_bars=a.fvg_confirm)
+    if a.preset == "v1":
+        p = replace(p, entry_mode="A", eq_filter=False, target_r=2.0, window_end=time(11, 15),
+                    hard_flat=time(12, 0), fvg_confirm_bars=4)
     p.validate()
     return p
 

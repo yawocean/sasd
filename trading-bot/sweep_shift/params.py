@@ -50,6 +50,10 @@ class Params:
     breakeven_at_1r: bool = False
     partial_at_range_eq: bool = False
 
+    # research variants (defaults = spec behaviour)
+    eq_filter: bool = True               # require discount (longs) / premium (shorts) entry
+    target_r: float | None = None        # None = opposite key level (spec); e.g. 2.0 = fixed 2R target
+
     # news
     skip_news_days: bool = True
     blackout_before_min: int = 2

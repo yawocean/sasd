@@ -210,3 +210,18 @@ def test_synthetic_end_to_end():
         assert t["contracts"] >= 1 and t["exit_reason"]
     res_b = run_backtest(group_by_day(bars), replace(Params(), entry_mode="B"))
     assert len(res_b.days_tested) == 40
+
+
+def test_eq_filter_switch():
+    over = {"10:10": (108.5, 110, 107, 109.5), "10:15": (109.5, 109.8, 108, 108.5)}   # EQ 104.5
+    assert run(scripted_day(overrides=over)).records[-1]["skip_reason"] == "not_in_discount"
+    s = run(scripted_day(overrides=over), Params(eq_filter=False))
+    assert s.trade is not None
+
+
+def test_fixed_r_target_variant():
+    s = run(scripted_day(), Params(target_r=2.0))
+    rec = s.records[-1]
+    assert rec["target"] == pytest.approx(105 + 2 * 8)        # planned entry 105, risk 8 pts
+    assert rec["planned_R"] == pytest.approx(2.0)
+    assert rec["exit_reason"] == "target"
