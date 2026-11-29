@@ -47,7 +47,7 @@ function fakeAlpaca({ order = null, position = null } = {}) {
     const u = new URL(url), method = init.method || "GET";
     calls.push({ method, path: u.pathname + u.search, body: init.body });
     const json = (o, status = 200) => new Response(JSON.stringify(o), { status });
-    if (u.hostname === "ntfy.sh") { pushes.push({ title: init.headers.Title, body: init.body }); return new Response("{}"); }
+    if (u.hostname === "ntfy.sh") { pushes.push(JSON.parse(init.body)); return new Response("{}"); }
     if (u.pathname === "/v2/account") return json({ equity: "100000" });
     if (u.pathname === "/v2/stocks/bars") {
       return json({ bars: { QQQ: scriptedBars().map((b) => ({ t: new Date(b.ts).toISOString(), o: b.o, h: b.h, l: b.l, c: b.c })) } });
@@ -79,7 +79,14 @@ test("entry places exactly one paper bracket order and pushes once", async () =>
   assert.equal(o.stop_loss.stop_price, 98.95);             // 99 - 0.05 buffer
   assert.equal(o.take_profit.limit_price, 117.1);          // 105 + 2 * 6.05
   assert.equal(o.qty, String(Math.floor(100000 * 0.005 / 6.05)));
-  assert.ok(f.pushes.some((p) => p.title.startsWith("QQQ ENTER LONG")));
+  const entry = f.pushes.find((p) => p.title === "QQQ LONG entered (paper)");
+  assert.ok(entry, "entry push");
+  assert.equal(entry.topic, "topic-x");
+  assert.equal(entry.priority, 4);
+  assert.deepEqual(entry.tags, ["rotating_light", "chart_with_upwards_trend"]);
+  assert.match(entry.message, /^Entry   ~105\.00 \(market\)\nStop    98\.95/);
+  assert.match(entry.message, /Size    82 sh \| risk \$496\.10 \(0\.5%\)/);
+  assert.equal(entry.click, "https://app.alpaca.markets/paper/dashboard/overview");
   assert.ok(log.placed);
 
   // next minute: order exists -> nothing new
@@ -95,15 +102,32 @@ test("stale signal is not placed", async () => {
   assert.match(log.missed, /min old/);
 });
 
-test("time exit cancels open legs and closes the position", async () => {
-  const f = fakeAlpaca({
-    order: { status: "filled", legs: [{ id: "tp1", type: "limit", status: "new" }, { id: "sl1", type: "stop", status: "held" }] },
-    position: { qty: "82", unrealized_pl: "123.45" },
-  });
-  await tick(ENV, utc("12:00"));
+const FILLED = { status: "filled", side: "buy", qty: "82", filled_qty: "82", filled_avg_price: "105.00",
+  legs: [{ id: "tp1", type: "limit", status: "new", limit_price: "117.10" }, { id: "sl1", type: "stop", status: "held", stop_price: "98.95" }] };
+
+test("time exit cancels open legs, closes the position and reports $ and R", async () => {
+  const kv = fakeKV();
+  const f = fakeAlpaca({ order: FILLED, position: { qty: "82", unrealized_pl: "123.00", current_price: "106.50" } });
+  await tick({ ...ENV, STORE: kv }, utc("12:00"));
   const dels = f.calls.filter((c) => c.method === "DELETE").map((c) => c.path);
   assert.deepEqual(dels, ["/v2/orders/tp1", "/v2/orders/sl1", "/v2/positions/QQQ"]);
-  assert.ok(f.pushes.some((p) => p.title.includes("TIME EXIT")));
+  const p = f.pushes.find((x) => x.title.startsWith("QQQ closed at 12:00"));
+  assert.equal(p.title, "QQQ closed at 12:00 | +$123.00");
+  assert.match(p.message, /LONG 82 sh\nIn  105\.00  ->  Out ~106\.50\nResult \+\$123\.00 \(\+0\.25R\)\nReason: time exit/);
+  const saved = JSON.parse(kv.m.get("result:2025-03-04"));
+  assert.equal(saved.how, "time exit");
+  assert.equal(saved.dir, "LONG");
+});
+
+test("target hit is reported at 12:00 with $ and R", async () => {
+  const kv = fakeKV();
+  const order = { ...FILLED, legs: [{ ...FILLED.legs[0], status: "filled", filled_avg_price: "117.10" }, { ...FILLED.legs[1], status: "canceled" }] };
+  const f = fakeAlpaca({ order });
+  await tick({ ...ENV, STORE: kv }, utc("12:00"));
+  const p = f.pushes.find((x) => x.title.startsWith("QQQ target hit"));
+  assert.equal(p.title, "QQQ target hit | +$992.20");
+  assert.match(p.message, /Result \+\$992\.20 \(\+2\.00R\)/);
+  assert.deepEqual(p.tags, ["dart"]);
 });
 
 test("dry run (status page) never trades or pushes", async () => {
@@ -164,4 +188,20 @@ test("setup page rejects keys the paper API refuses", async () => {
     { STATUS_TOKEN: "tok", STORE: kv });
   assert.match(await r.text(), /Keys rejected/);
   assert.equal(kv.m.size, 0);
+});
+
+
+test("no-setup day and Friday weekly recap", async () => {
+  const kv = fakeKV();
+  kv.m.set("result:2025-03-03", JSON.stringify({ trade: true, dir: "LONG", pnl: 99.2, R: 2.0, how: "target" }));
+  kv.m.set("result:2025-03-05", JSON.stringify({ skip: "FOMC" }));
+  kv.m.set("result:2025-03-06", JSON.stringify({ trade: true, dir: "SHORT", pnl: -49.6, R: -1.0, how: "stop" }));
+  kv.m.set("result:2025-03-07", JSON.stringify({ trade: false }));
+  const { pushes } = fakeAlpaca();
+  await tick({ ...ENV, STORE: kv }, Date.parse("2025-03-07T12:05:00-05:00"));    // Friday 12:05 ET
+  const recap = pushes.find((p) => p.title === "QQQ week recap");
+  assert.ok(recap, "recap sent");
+  assert.equal(recap.message,
+    "Trades 2 | Wins 1 | Losses 1\nP/L +$49.60 (+1.00R)\n\n" +
+    "Mon  LONG +$99.20 (+2.00R) target\nTue  -\nWed  FOMC\nThu  SHORT -$49.60 (-1.00R) stop\nFri  no setup");
 });
