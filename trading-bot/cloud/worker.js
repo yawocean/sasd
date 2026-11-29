@@ -1,0 +1,470 @@
+// Sweep & Shift cloud bot — Cloudflare Worker.
+// Every minute: pull real-time QQQ 5m bars from Alpaca (free IEX feed), run the strategy, and on an
+// entry place ONE bracket order (entry + stop + target) on your Alpaca PAPER account; close at the
+// time exit; push updates to your phone with ntfy.
+// PAPER ONLY: the trading URL is hard-coded to paper-api.alpaca.markets.
+// Research / paper trading only. Not financial advice.
+//
+// Secrets (Cloudflare dashboard → Worker → Settings → Variables and Secrets):
+//   ALPACA_KEY_ID, ALPACA_SECRET_KEY   — Alpaca PAPER keys
+// Plain vars (set at deploy): NTFY_TOPIC, STATUS_TOKEN, SYMBOL (QQQ), RISK_PCT (0.5)
+
+// ════════════════════════════ strategy engine (port of sweep_shift/strategy.py)
+export const LONG = 1, SHORT = -1;
+const IDLE = "IDLE", WATCH = "WATCH_SWEEP", WAIT_BOS = "WAIT_BOS", MARK = "MARK_ZONE",
+  WAIT_PB = "WAIT_PULLBACK", WAIT_TRIG = "WAIT_TRIGGER", IN_TRADE = "IN_TRADE", DONE = "DONE";
+
+// times are minutes after midnight ET, bar times are bar OPEN times
+export const SPEC = {
+  barMinutes: 5, tick: 0.25,
+  pmStart: 480, pmEnd: 565, winStart: 570, winEnd: 660, hardFlat: 690,
+  swingN: 2, minSweepTicks: 1, bosTimeout: 12, dispMult: 1.2, dispLookback: 20,
+  minFvgTicks: 2, fvgConfirmBars: 2, freezeBars: 2,
+  entryMode: "A", entryFib: 0.705, pullbackTimeout: 10,
+  stopBuffer: 2.0, minRR: 2.0, riskPct: 0.5, pointValue: 2.0, commission: 0.75, slippageTicks: 1,
+  eqFilter: true, targetR: null,
+};
+// research pick "v1" (see README): A, no EQ filter, 2R target, window to 11:15, flat 12:00, FVG up to BOS+4
+export const V1 = { ...SPEC, eqFilter: false, targetR: 2.0, winEnd: 675, hardFlat: 720, fvgConfirmBars: 4 };
+// v1 scaled to QQQ (≈ NQ / 41): 1 cent ticks, 5 cent stop buffer, shares
+export const V1_QQQ = { ...V1, tick: 0.01, stopBuffer: 0.05, pointValue: 1.0, commission: 0.0, slippageTicks: 1 };
+
+const body = (b) => Math.abs(b.c - b.o);
+
+export class Session {
+  constructor(p, equity) {
+    this.p = p; this.equity = equity;
+    this.bars = []; this.psh = null; this.psl = null; this.state = IDLE;
+    this.trade = null; this.records = []; this.rec = null; this.skip = null;
+    this.dir = 0; this.sweepIdx = -1; this.bosIdx = -1; this.markIdx = -1;
+    this.p1 = 0; this.p0 = 0; this.structure = null; this.lastExt = -1; this.frozen = false;
+    this.fvg = null; this.limit = null; this.pbExt = null;
+    this.slip = p.slippageTicks * p.tick;
+  }
+  get done() { return this.state === DONE; }
+
+  onBar(b) {
+    const p = this.p, i = this.bars.length;
+    if (i && b.ts <= this.bars[i - 1].ts) throw new Error("bars must be strictly increasing");
+    this.bars.push(b);
+    if (p.pmStart <= b.t && b.t < p.pmEnd) {
+      this.psh = this.psh === null ? b.h : Math.max(this.psh, b.h);
+      this.psl = this.psl === null ? b.l : Math.min(this.psl, b.l);
+      return;
+    }
+    if (this.state === IDLE) {
+      if (b.t < p.winStart) return;
+      if (this.psh === null) { this.skip = "no_premarket_data"; this.state = DONE; return; }
+      this.state = WATCH;
+    }
+    if (this.state !== DONE) this.step(i, b);
+    if (this.state !== DONE && (b.t + p.barMinutes) % 1440 >= p.hardFlat) this.flatten(b);
+  }
+
+  finish() {
+    if (this.state === IN_TRADE && this.bars.length) {
+      const last = this.bars[this.bars.length - 1];
+      this.exit(last.c, "end_of_data", last);
+    } else if (this.rec) this.endSetup("end_of_data", DONE);
+    this.state = DONE;
+  }
+
+  // helpers
+  inWindow(b) { return this.p.winStart <= b.t && b.t < this.p.winEnd; }
+  sweepDir(b) {
+    const m = this.p.minSweepTicks * this.p.tick;
+    const lo = b.l < this.psl - m && b.c > this.psl;
+    const hi = b.h > this.psh + m && b.c < this.psh;
+    if (lo && hi) return 0;
+    return lo ? LONG : hi ? SHORT : 0;
+  }
+  isSwing(i, d) {
+    const n = this.p.swingN, B = this.bars;
+    if (i - n < 0 || i + n >= B.length) return false;
+    for (let j = i - n; j <= i + n; j++) {
+      if (j === i) continue;
+      if (d === LONG ? !(B[i].h > B[j].h) : !(B[i].l < B[j].l)) return false;
+    }
+    return true;
+  }
+  structureLevel(sweepIdx, d) {
+    const n = this.p.swingN;
+    for (let i = sweepIdx - n; i >= n; i--) if (this.isSwing(i, d)) return d === LONG ? this.bars[i].h : this.bars[i].l;
+    return null;
+  }
+  isDisplacement(i) {
+    const prev = this.bars.slice(Math.max(0, i - this.p.dispLookback), i);
+    if (!prev.length) return false;
+    const avg = prev.reduce((s, b) => s + body(b), 0) / prev.length;
+    return body(this.bars[i]) >= this.p.dispMult * avg;
+  }
+  breaksP1(b) { return this.dir === LONG ? b.l < this.p1 : b.h > this.p1; }
+  fib(r) { return this.p0 - r * (this.p0 - this.p1); }
+  updateLeg(i, b) {
+    if (this.frozen) return;
+    const isNew = this.dir === LONG ? b.h > this.p0 : b.l < this.p0;
+    if (isNew) { this.p0 = this.dir === LONG ? b.h : b.l; this.lastExt = i; }
+    else if (i - this.lastExt >= this.p.freezeBars) this.frozen = true;
+  }
+  trackDepth(b) {
+    const x = this.dir === LONG ? b.l : b.h;
+    this.pbExt = this.pbExt === null ? x : (this.dir === LONG ? Math.min(this.pbExt, x) : Math.max(this.pbExt, x));
+  }
+  findFvg() {
+    const B = this.bars, d = this.dir;
+    const lastC = Math.min(this.bosIdx + this.p.fvgConfirmBars, B.length - 1);
+    const minSize = this.p.minFvgTicks * this.p.tick - 1e-9;
+    let best = null, bestDist = null;
+    for (let a = this.sweepIdx; a < lastC - 1; a++) {
+      const c = a + 2;
+      const bottom = d === LONG ? B[a].h : B[c].h;
+      const top = d === LONG ? B[c].l : B[a].l;
+      if (top - bottom >= minSize && top > bottom) {
+        const dist = Math.abs(a + 1 - this.bosIdx);
+        if (bestDist === null || dist < bestDist) { best = { top, bottom, mid: a + 1 }; bestDist = dist; }
+      }
+    }
+    return best;
+  }
+
+  // records
+  endSetup(reason, state) {
+    if (this.rec) {
+      if (reason) this.rec.skip = reason;
+      this.rec.p0 = this.p0; this.rec.p1 = this.p1;
+      this.records.push(this.rec); this.rec = null;
+    }
+    this.state = state;
+  }
+  skipTo(reason) { this.endSetup(reason, DONE); return false; }
+
+  // states
+  step(i, b) {
+    switch (this.state) {
+      case WATCH: return this.watch(i, b);
+      case WAIT_BOS: return this.waitBos(i, b);
+      case MARK: return this.markZone(i, b);
+      case WAIT_PB: return this.waitPullback(i, b);
+      case WAIT_TRIG: return this.waitTrigger(i, b);
+      case IN_TRADE: return this.manage(i, b, false);
+    }
+  }
+  watch(i, b) {
+    if (!this.inWindow(b)) { if (b.t >= this.p.winEnd) this.state = DONE; return; }
+    const d = this.sweepDir(b);
+    if (d) this.startSetup(i, b, d);
+  }
+  startSetup(i, b, d) {
+    if (this.rec) this.endSetup("superseded_by_new_sweep", WATCH);
+    this.dir = d; this.sweepIdx = i; this.bosIdx = -1; this.markIdx = -1;
+    this.p1 = d === LONG ? b.l : b.h; this.fvg = null; this.pbExt = null; this.limit = null;
+    this.rec = { dir: d, sweepTs: b.ts, sweepExtreme: this.p1, psh: this.psh, psl: this.psl };
+    this.structure = this.structureLevel(i, d);
+    if (this.structure === null) { this.endSetup("no_structure_level", WATCH); return; }
+    this.rec.structure = this.structure;
+    this.state = WAIT_BOS;
+  }
+  waitBos(i, b) {
+    if (!this.inWindow(b)) { this.endSetup("window_closed", DONE); return; }
+    const nd = this.sweepDir(b);
+    if (nd) { this.startSetup(i, b, nd); return; }
+    if (this.breaksP1(b)) { this.endSetup("sweep_extreme_broken", WATCH); return; }
+    if (i - this.sweepIdx > this.p.bosTimeout) { this.endSetup("bos_timeout", WATCH); return; }
+    const past = this.dir === LONG ? b.c > this.structure : b.c < this.structure;
+    if (past && this.isDisplacement(i)) {
+      this.bosIdx = i; this.rec.bosTs = b.ts;
+      const leg = this.bars.slice(this.sweepIdx, i + 1);
+      this.p0 = this.dir === LONG ? Math.max(...leg.map((x) => x.h)) : Math.min(...leg.map((x) => x.l));
+      let last = -1;
+      leg.forEach((x, k) => { if ((this.dir === LONG ? x.h : x.l) === this.p0) last = k; });
+      this.lastExt = last + this.sweepIdx;
+      this.frozen = false;
+      this.state = MARK;
+      this.markZone(i, b);
+    }
+  }
+  markZone(i, b) {
+    if (i > this.bosIdx) {
+      if (!this.inWindow(b)) { this.endSetup("window_closed", DONE); return; }
+      if (this.breaksP1(b)) { this.endSetup("sweep_extreme_broken", WATCH); this.watch(i, b); return; }
+      this.updateLeg(i, b);
+    }
+    if (i < this.bosIdx + this.p.fvgConfirmBars) return;
+    const f = this.findFvg();
+    if (!f) { this.endSetup("no_fvg", WATCH); return; }
+    this.fvg = f; this.rec.fvgTop = f.top; this.rec.fvgBottom = f.bottom;
+    this.markIdx = i; this.state = WAIT_PB;
+    if (this.p.entryMode === "B") this.limit = this.fib(this.p.entryFib);
+  }
+  waitPullback(i, b) {
+    if (this.p.entryMode === "B") return this.waitLimit(i, b);
+    this.updateLeg(i, b); this.trackDepth(b);
+    if (this.breaksP1(b)) { this.endSetup("point_1_broken", DONE); return; }
+    if (!this.inWindow(b)) { this.endSetup("window_closed", DONE); return; }
+    if (i - this.markIdx > this.p.pullbackTimeout) { this.endSetup("pullback_timeout", DONE); return; }
+    const touched = this.dir === LONG ? b.l <= this.fvg.top : b.h >= this.fvg.bottom;
+    if (touched) { this.state = WAIT_TRIG; this.checkTrigger(i, b); }
+  }
+  waitTrigger(i, b) {
+    this.updateLeg(i, b); this.trackDepth(b);
+    if (this.breaksP1(b)) { this.endSetup("point_1_broken", DONE); return; }
+    if (!this.inWindow(b)) { this.endSetup("window_closed", DONE); return; }
+    if (i - this.markIdx > this.p.pullbackTimeout) { this.endSetup("pullback_timeout", DONE); return; }
+    this.checkTrigger(i, b);
+  }
+  checkTrigger(i, b) {
+    const out = this.dir === LONG ? b.c > this.fvg.top : b.c < this.fvg.bottom;
+    if (out) this.tryEnter(b.c, b, true);
+  }
+  waitLimit(i, b) {
+    const d = this.dir;
+    if (!this.inWindow(b)) { this.endSetup("window_closed", DONE); return; }
+    if (i - this.markIdx > this.p.pullbackTimeout) { this.endSetup("pullback_timeout", DONE); return; }
+    const lim = this.limit;
+    const touched = d === LONG ? b.l <= lim : b.h >= lim;
+    const gapped = d === LONG ? b.o <= this.p1 : b.o >= this.p1;
+    if (touched && !gapped) {
+      this.trackDepth(b);
+      const planned = d === LONG ? Math.min(b.o, lim) : Math.max(b.o, lim);
+      if (this.tryEnter(planned, b, false)) this.manage(i, b, true);
+      return;
+    }
+    this.trackDepth(b);
+    if (this.breaksP1(b)) { this.endSetup("point_1_broken", DONE); return; }
+    this.updateLeg(i, b);
+    this.limit = this.fib(this.p.entryFib);
+  }
+
+  // trade (simulated fills, used for backtest parity; live orders are placed by the broker code)
+  tryEnter(planned, b, atClose) {
+    const p = this.p, d = this.dir;
+    if (p.eqFilter && d * (this.fib(0.5) - planned) <= 0) return this.skipTo(d === LONG ? "not_in_discount" : "not_in_premium");
+    const stop = this.p1 - d * p.stopBuffer;
+    const risk = Math.abs(planned - stop);
+    const target = p.targetR != null ? planned + d * p.targetR * risk : (d === LONG ? this.psh : this.psl);
+    const reward = d * (target - planned);
+    if (risk <= 0 || reward + 1e-9 < p.minRR * risk) return this.skipTo("rr_below_min");
+    const qty = Math.floor(this.equity * p.riskPct / 100 / (risk * p.pointValue) + 1e-9);
+    if (qty < 1) return this.skipTo("size_zero");
+    const fill = planned + d * this.slip;
+    this.trade = {
+      dir: d, entryBar: b, entryAtClose: atClose, planned, fill, stop, target, qty,
+      riskDollars: qty * risk * p.pointValue, pnl: -p.commission * qty, reasons: [], open: true,
+    };
+    Object.assign(this.rec, { entry: planned, stop, target, qty, plannedR: reward / risk });
+    this.state = IN_TRADE;
+    return true;
+  }
+  manage(i, b, fillBar) {
+    const tr = this.trade, d = tr.dir;
+    if (d === LONG ? b.l <= tr.stop : b.h >= tr.stop) {
+      const gap = d === LONG ? b.o < tr.stop : b.o > tr.stop;
+      this.exit(gap && !fillBar ? b.o : tr.stop, "stop", b);
+      return;
+    }
+    if (fillBar) return;
+    if (d === LONG ? b.h >= tr.target : b.l <= tr.target) {
+      const gap = d === LONG ? b.o > tr.target : b.o < tr.target;
+      this.exit(gap ? b.o : tr.target, "target", b);
+    }
+  }
+  exit(px, reason, b) {
+    const tr = this.trade, p = this.p, d = tr.dir;
+    const adj = px - d * this.slip;
+    tr.pnl += (adj - tr.fill) * d * p.pointValue * tr.qty - p.commission * tr.qty;
+    tr.reasons.push(reason); tr.open = false; tr.exitBar = b; tr.R = tr.pnl / tr.riskDollars;
+    Object.assign(this.rec, { exitReason: reason, R: tr.R });
+    this.endSetup(null, DONE);
+  }
+  flatten(b) {
+    if (this.state === IN_TRADE) this.exit(b.c, "hard_flat", b);
+    else if (this.rec) this.endSetup("hard_flat", DONE);
+    this.state = DONE;
+  }
+}
+
+// ════════════════════════════ time helpers (ET)
+const fmt = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", weekday: "short", hourCycle: "h23",
+});
+export function etParts(ms) {
+  const o = {};
+  for (const x of fmt.formatToParts(new Date(ms))) o[x.type] = x.value;
+  return { day: `${o.year}-${o.month}-${o.day}`, min: Number(o.hour) * 60 + Number(o.minute), dow: o.weekday };
+}
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+// FOMC statement days (federalreserve.gov) — no trading on these days
+export const FOMC = new Set([
+  "2025-12-10", "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17", "2026-07-29", "2026-09-16",
+  "2026-10-28", "2026-12-09",
+]);
+
+// ════════════════════════════ Alpaca (PAPER) + ntfy
+const PAPER = "https://paper-api.alpaca.markets";
+const DATA = "https://data.alpaca.markets";
+
+function alpacaHeaders(env) {
+  if (!env.ALPACA_KEY_ID || !env.ALPACA_SECRET_KEY) throw new Error("Alpaca keys not set (ALPACA_KEY_ID / ALPACA_SECRET_KEY)");
+  return { "APCA-API-KEY-ID": env.ALPACA_KEY_ID, "APCA-API-SECRET-KEY": env.ALPACA_SECRET_KEY, "Content-Type": "application/json" };
+}
+async function alpaca(env, base, path, init = {}) {
+  const r = await fetch(base + path, { ...init, headers: { ...alpacaHeaders(env), ...(init.headers || {}) } });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  return { ok: r.ok, status: r.status, data };
+}
+
+export async function push(env, title, message, priority = "default", tags = "") {
+  if (!env.NTFY_TOPIC) return;
+  const headers = { Title: title.replace(/[^\x20-\x7e]/g, ""), Priority: priority };
+  if (tags) headers.Tags = tags;
+  await fetch(`https://ntfy.sh/${encodeURIComponent(env.NTFY_TOPIC)}`, { method: "POST", body: message, headers });
+}
+
+async function todaysBars(env, symbol, nowMs) {
+  const start = new Date(nowMs - 20 * 3600 * 1000).toISOString();     // covers ET midnight onward
+  const q = `/v2/stocks/bars?symbols=${symbol}&timeframe=5Min&start=${start}&limit=1000&feed=iex&sort=asc`;
+  const r = await alpaca(env, DATA, q);
+  if (!r.ok) throw new Error(`bars ${r.status}: ${JSON.stringify(r.data).slice(0, 200)}`);
+  const raw = (r.data.bars && r.data.bars[symbol]) || [];
+  const today = etParts(nowMs).day;
+  const out = [];
+  for (const x of raw) {
+    const ts = Date.parse(x.t);
+    if (ts + 5 * 60000 > nowMs) continue;                               // still forming
+    const e = etParts(ts);
+    if (e.day !== today) continue;
+    out.push({ ts, t: e.min, day: e.day, o: x.o, h: Math.max(x.h, x.o, x.c), l: Math.min(x.l, x.o, x.c), c: x.c });
+  }
+  return out;
+}
+
+const clientId = (day) => `ss-v1-${day}`;
+const r2 = (x) => Math.round(x * 100) / 100;
+
+async function getBotOrder(env, day) {
+  const r = await alpaca(env, PAPER, `/v2/orders:by_client_order_id?client_order_id=${clientId(day)}&nested=true`);
+  return r.ok ? r.data : null;
+}
+
+// ════════════════════════════ the minute job
+export async function tick(env, nowMs = Date.now(), dryRun = false) {
+  const now = etParts(nowMs);
+  const symbol = env.SYMBOL || "QQQ";
+  const P = { ...V1_QQQ, riskPct: Number(env.RISK_PCT || 0.5) };
+  const log = { now: `${now.day} ${hhmm(now.min)} ET`, symbol, dryRun };
+  if (dryRun) env = { ...env, NTFY_TOPIC: "" };            // status page: no pushes, no orders
+  if (now.dow === "Sat" || now.dow === "Sun") return { ...log, idle: "weekend" };
+  if (now.min < 9 * 60 + 25 || now.min > P.hardFlat + 10) return { ...log, idle: "outside 09:25-12:10 ET" };
+
+  if (FOMC.has(now.day)) {
+    if (now.min === 9 * 60 + 25) await push(env, `${symbol} bot`, `${now.day}: FOMC day, no trades today`, "low");
+    return { ...log, idle: "FOMC day" };
+  }
+
+  const acct = await alpaca(env, PAPER, "/v2/account");
+  if (!acct.ok) throw new Error(`account ${acct.status}: ${JSON.stringify(acct.data).slice(0, 200)}`);
+  const equity = Number(acct.data.equity);
+
+  const bars = await todaysBars(env, symbol, nowMs);
+  const s = new Session(P, equity);
+  for (const b of bars) { s.onBar(b); if (s.done) break; }
+  log.bars = bars.length; log.state = s.state; log.psh = s.psh; log.psl = s.psl;
+  log.setups = s.records.length + (s.rec ? 1 : 0);
+
+  // daily heartbeat
+  if (now.min === 9 * 60 + 25) {
+    await push(env, `${symbol} bot running`,
+      s.psh === null ? "no premarket bars yet (thin IEX data?)" : `premarket high ${s.psh.toFixed(2)} / low ${s.psl.toFixed(2)}. Watching 09:30-11:15 ET.`, "low");
+  }
+
+  const existing = await getBotOrder(env, now.day);
+  log.order = existing ? existing.status : null;
+
+  // ── entry: engine entered on the latest completed bar and we have no order yet today
+  const tr = s.trade;
+  if (tr && !existing && now.min < P.hardFlat && !dryRun) {
+    const barEndMs = tr.entryBar.ts + P.barMinutes * 60000;
+    const ageMin = (nowMs - barEndMs) / 60000;
+    if (ageMin <= 6) {
+      const side = tr.dir === LONG ? "buy" : "sell";
+      const order = {
+        symbol, qty: String(tr.qty), side, type: "market", time_in_force: "day",
+        order_class: "bracket", client_order_id: clientId(now.day),
+        take_profit: { limit_price: r2(tr.target) }, stop_loss: { stop_price: r2(tr.stop) },
+      };
+      const r = await alpaca(env, PAPER, "/v2/orders", { method: "POST", body: JSON.stringify(order) });
+      const dirTxt = tr.dir === LONG ? "LONG" : "SHORT";
+      if (r.ok) {
+        await push(env, `${symbol} ENTER ${dirTxt} (paper)`,
+          `${dirTxt} ${tr.qty} ${symbol} at market ~${tr.planned.toFixed(2)} | SL ${r2(tr.stop)} | TP ${r2(tr.target)} | auto-close ${hhmm(P.hardFlat)} ET`,
+          "high", "rotating_light");
+        log.placed = order;
+      } else {
+        await push(env, `${symbol} ORDER FAILED`, `${r.status}: ${JSON.stringify(r.data).slice(0, 300)}`, "high", "warning");
+        log.orderError = r.data;
+      }
+    } else {
+      log.missed = `entry signal ${ageMin.toFixed(1)} min old, not placed`;
+    }
+  }
+
+  // ── time exit: after hard flat, close our position and cancel its bracket legs
+  if (now.min >= P.hardFlat && existing && !dryRun) {
+    const pos = await alpaca(env, PAPER, `/v2/positions/${symbol}`);
+    if (pos.ok && Number(pos.data.qty) !== 0) {
+      for (const leg of existing.legs || []) {
+        if (["new", "accepted", "held", "pending_new", "partially_filled"].includes(leg.status)) {
+          await alpaca(env, PAPER, `/v2/orders/${leg.id}`, { method: "DELETE" });
+        }
+      }
+      const closed = await alpaca(env, PAPER, `/v2/positions/${symbol}`, { method: "DELETE" });
+      await push(env, `${symbol} TIME EXIT (paper)`,
+        closed.ok ? `closed ${pos.data.qty} ${symbol} at market, unrealized P/L was $${Number(pos.data.unrealized_pl).toFixed(2)}`
+          : `close failed ${closed.status}: ${JSON.stringify(closed.data).slice(0, 200)}`,
+        closed.ok ? "default" : "urgent", closed.ok ? "alarm_clock" : "warning");
+      log.timeExit = closed.ok;
+    } else if (now.min === P.hardFlat) {
+      const legs = (existing.legs || []).filter((l) => l.status === "filled").map((l) => l.type);
+      await push(env, `${symbol} trade done (paper)`,
+        legs.includes("limit") ? "take profit filled" : legs.includes("stop") ? "stop loss filled" : `order status: ${existing.status}`, "default");
+    }
+  } else if (now.min === P.hardFlat && !existing) {
+    await push(env, `${symbol} bot`, `${now.day}: no setup today`, "min");
+  }
+  return log;
+}
+
+// ════════════════════════════ Worker entry points
+export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil((async () => {
+      try {
+        await tick(env, event.scheduledTime || Date.now());
+      } catch (e) {
+        const m = etParts(Date.now()).min;
+        if (m % 30 === 0) await push(env, "bot ERROR", String(e && e.message || e).slice(0, 300), "high", "warning");
+        console.log("tick error", e && e.stack || e);
+      }
+    })());
+  },
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (!env.STATUS_TOKEN || url.searchParams.get("token") !== env.STATUS_TOKEN) {
+      return new Response("Sweep & Shift bot: ok\n", { headers: { "content-type": "text/plain" } });
+    }
+    if (url.pathname === "/test") {
+      await push(env, "Sweep&Shift test", "If you see this, phone alerts work.", "high", "white_check_mark");
+      return new Response("test push sent\n");
+    }
+    try {
+      const out = await tick(env, Date.now(), true);
+      return new Response(JSON.stringify(out, null, 2), { headers: { "content-type": "application/json" } });
+    } catch (e) {
+      return new Response("error: " + (e && e.message || e), { status: 500 });
+    }
+  },
+};

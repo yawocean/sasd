@@ -1,0 +1,124 @@
+// node --test cloud/   — engine + broker logic against a fake Alpaca / ntfy (no network).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Session, SPEC, V1, tick } from "./worker.js";
+
+// Same scripted day as tests/test_strategy.py: PSL 100 swept at 09:50, BOS 10:00, FVG [103,104],
+// leg high 114, touch 10:20, push-out close 105 at 10:25 -> long.
+const SCRIPT = {
+  "09:25": [105, 106, 104, 105], "09:30": [105, 106, 103, 104], "09:35": [104, 107, 103, 106],
+  "09:40": [106, 106, 102, 103], "09:45": [103, 104, 101, 102], "09:50": [102, 102.5, 99, 101],
+  "09:55": [101, 103, 100.5, 102.5], "10:00": [102.5, 108.5, 102.5, 108], "10:05": [108, 109, 104, 108.5],
+  "10:10": [108.5, 114, 107, 113], "10:15": [113, 113.5, 108, 108.5], "10:20": [108.5, 109, 103.5, 104],
+  "10:25": [104, 105.5, 103.8, 105], "10:30": [105, 110, 104.5, 109], "10:35": [109, 110, 108, 109],
+};
+const DAY = "2025-03-04";                                   // EST: UTC-5
+const utc = (hhmm) => Date.parse(`${DAY}T${hhmm}:00-05:00`);
+function scriptedBars(until = "12:00") {
+  const out = [];
+  for (let m = 8 * 60; m < 12 * 60; m += 5) {
+    const hh = String(Math.floor(m / 60)).padStart(2, "0"), mm = String(m % 60).padStart(2, "0");
+    const key = `${hh}:${mm}`;
+    if (key >= until) break;
+    let v = SCRIPT[key] || (m < 9 * 60 + 25 ? [105, 106, 104, 105] : [109, 110, 108, 109]);
+    if (key === "08:30") v = [105, 130, 104, 105];
+    if (key === "08:45") v = [105, 106, 100, 105];
+    out.push({ ts: utc(key), t: m, day: DAY, o: v[0], h: v[1], l: v[2], c: v[3] });
+  }
+  return out;
+}
+
+test("engine: spec target = opposite level, v1 target = 2R", () => {
+  for (const [P, target] of [[SPEC, 130], [V1, 105 + 2 * 8]]) {
+    const s = new Session(P, 50000);
+    for (const b of scriptedBars()) s.onBar(b);
+    s.finish();
+    assert.equal(s.trade.dir, 1);
+    assert.equal(s.trade.planned, 105);
+    assert.equal(s.trade.stop, 97);
+    assert.equal(s.trade.target, target);
+  }
+});
+
+function fakeAlpaca({ order = null, position = null } = {}) {
+  const calls = [], pushes = [];
+  const state = { order, position };
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url), method = init.method || "GET";
+    calls.push({ method, path: u.pathname + u.search, body: init.body });
+    const json = (o, status = 200) => new Response(JSON.stringify(o), { status });
+    if (u.hostname === "ntfy.sh") { pushes.push({ title: init.headers.Title, body: init.body }); return new Response("{}"); }
+    if (u.pathname === "/v2/account") return json({ equity: "100000" });
+    if (u.pathname === "/v2/stocks/bars") {
+      return json({ bars: { QQQ: scriptedBars().map((b) => ({ t: new Date(b.ts).toISOString(), o: b.o, h: b.h, l: b.l, c: b.c })) } });
+    }
+    if (u.pathname === "/v2/orders:by_client_order_id") return state.order ? json(state.order) : json({ message: "not found" }, 404);
+    if (u.pathname === "/v2/orders" && method === "POST") {
+      const o = JSON.parse(init.body);
+      state.order = { ...o, status: "accepted", legs: [{ id: "tp1", type: "limit", status: "new" }, { id: "sl1", type: "stop", status: "held" }] };
+      return json(state.order);
+    }
+    if (u.pathname.startsWith("/v2/orders/") && method === "DELETE") return new Response(null, { status: 204 });
+    if (u.pathname === "/v2/positions/QQQ" && method === "GET") return state.position ? json(state.position) : json({ message: "no position" }, 404);
+    if (u.pathname === "/v2/positions/QQQ" && method === "DELETE") { state.position = null; return json({ id: "close" }); }
+    return json({ message: "unexpected " + u.pathname }, 500);
+  };
+  return { calls, pushes, state };
+}
+const ENV = { ALPACA_KEY_ID: "k", ALPACA_SECRET_KEY: "s", NTFY_TOPIC: "topic-x", SYMBOL: "QQQ", RISK_PCT: "0.5" };
+
+test("entry places exactly one paper bracket order and pushes once", async () => {
+  const f = fakeAlpaca();
+  const log = await tick(ENV, utc("10:31"));                // 10:25 bar closed at 10:30
+  const posts = f.calls.filter((c) => c.method === "POST" && c.path === "/v2/orders");
+  assert.equal(posts.length, 1);
+  const o = JSON.parse(posts[0].body);
+  assert.equal(o.order_class, "bracket");
+  assert.equal(o.client_order_id, "ss-v1-2025-03-04");
+  assert.equal(o.side, "buy");
+  assert.equal(o.stop_loss.stop_price, 98.95);             // 99 - 0.05 buffer
+  assert.equal(o.take_profit.limit_price, 117.1);          // 105 + 2 * 6.05
+  assert.equal(o.qty, String(Math.floor(100000 * 0.005 / 6.05)));
+  assert.ok(f.pushes.some((p) => p.title.startsWith("QQQ ENTER LONG")));
+  assert.ok(log.placed);
+
+  // next minute: order exists -> nothing new
+  const before = f.calls.length;
+  await tick(ENV, utc("10:32"));
+  assert.equal(f.calls.slice(before).filter((c) => c.method === "POST" && c.path === "/v2/orders").length, 0);
+});
+
+test("stale signal is not placed", async () => {
+  const f = fakeAlpaca();
+  const log = await tick(ENV, utc("10:45"));
+  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/v2/orders").length, 0);
+  assert.match(log.missed, /min old/);
+});
+
+test("time exit cancels open legs and closes the position", async () => {
+  const f = fakeAlpaca({
+    order: { status: "filled", legs: [{ id: "tp1", type: "limit", status: "new" }, { id: "sl1", type: "stop", status: "held" }] },
+    position: { qty: "82", unrealized_pl: "123.45" },
+  });
+  await tick(ENV, utc("12:00"));
+  const dels = f.calls.filter((c) => c.method === "DELETE").map((c) => c.path);
+  assert.deepEqual(dels, ["/v2/orders/tp1", "/v2/orders/sl1", "/v2/positions/QQQ"]);
+  assert.ok(f.pushes.some((p) => p.title.includes("TIME EXIT")));
+});
+
+test("dry run (status page) never trades or pushes", async () => {
+  const f = fakeAlpaca({ position: { qty: "10", unrealized_pl: "0" } });
+  await tick(ENV, utc("10:31"), true);
+  await tick(ENV, utc("12:00"), true);
+  assert.equal(f.calls.filter((c) => c.method !== "GET").length, 0);
+  assert.equal(f.pushes.length, 0);
+});
+
+test("weekends and FOMC days do nothing", async () => {
+  const f = fakeAlpaca();
+  const sat = await tick(ENV, Date.parse("2025-03-08T10:31:00-05:00"));
+  assert.equal(sat.idle, "weekend");
+  const fomc = await tick(ENV, Date.parse("2026-03-18T10:31:00-04:00"));
+  assert.equal(fomc.idle, "FOMC day");
+  assert.equal(f.calls.filter((c) => c.path.startsWith("/v2/orders")).length, 0);
+});
