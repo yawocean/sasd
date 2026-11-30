@@ -241,7 +241,8 @@ test("no-setup day and Friday weekly recap", async () => {
     "SWEEP & SHIFT (QQQ)\nTrades 2 | Wins 1 | Losses 1\nP/L +$49.60 (+1.00R)\n" +
     "Mon  LONG +$99.20 (+2.00R) target\nTue  -\nWed  FOMC\nThu  SHORT -$49.60 (-1.00R) stop\nFri  no setup\n\n" +
     "ORB (QQQM)\nTrades 1 | Wins 1 | Losses 0\nP/L +$30.00 (+0.60R)\n" +
-    "Mon  -\nTue  SHORT +$30.00 (+0.60R) close\nWed  -\nThu  -\nFri  -");
+    "Mon  -\nTue  SHORT +$30.00 (+0.60R) close\nWed  -\nThu  -\nFri  -\n\n" +
+    "GAP FILL (ONEQ)\nNo trades this week\nMon  -\nTue  -\nWed  -\nThu  -\nFri  -");
 });
 
 
@@ -314,4 +315,38 @@ test("thinking text follows the engine state", () => {
   const spec = new Session(SPEC, 50000);             // spec marked it at 10:10 and price is now inside
   for (const b of scriptedBars("10:21")) spec.onBar(b);
   assert.match(explainV1(spec, SPEC, { min: 10 * 60 + 21 }), /^Price is inside the gap/);
+});
+
+// ── Gap fill (ONEQ)
+import { gapTick } from "./worker.js";
+function gapFake(openPx, prev = 100) {
+  const f = fakeAlpaca();
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.pathname === "/v2/stocks/bars" && u.searchParams.get("symbols") === "ONEQ") {
+      f.calls.push({ method: "GET", path: u.pathname + u.search });
+      if (u.searchParams.get("timeframe") === "1Day") return new Response(JSON.stringify({ bars: { ONEQ: [{ t: "2025-03-03T05:00:00Z", o: 99, h: 101, l: 98, c: prev }] } }));
+      const t0 = Date.parse(`${DAY}T09:30:00-05:00`);
+      return new Response(JSON.stringify({ bars: { ONEQ: [{ t: new Date(t0).toISOString(), o: openPx, h: openPx + 0.1, l: openPx - 0.1, c: openPx }] } }));
+    }
+    return base(url, init);
+  };
+  return f;
+}
+test("GAP: gap up 1% fades short with target = previous close", async () => {
+  const f = gapFake(101);
+  await gapTick(ENV, utc("09:36"));
+  const posts = f.calls.filter((c) => c.method === "POST" && c.path === "/v2/orders");
+  assert.equal(posts.length, 1);
+  const o = JSON.parse(posts[0].body);
+  assert.equal(o.symbol, "ONEQ"); assert.equal(o.side, "sell"); assert.equal(o.client_order_id, "ss-gap-2025-03-04");
+  assert.equal(o.take_profit.limit_price, 100); assert.equal(o.stop_loss.stop_price, 101.5);
+  assert.ok(f.pushes.some((p) => p.title === "ONEQ GAP SHORT entered (paper)"));
+});
+test("GAP: small gap means no trade", async () => {
+  const f = gapFake(100.1);
+  const log = await gapTick(ENV, utc("09:36"));
+  assert.equal(f.calls.filter((c) => c.method === "POST").length, 0);
+  assert.match(log.thinking, /under 0\.2%/);
 });

@@ -373,8 +373,9 @@ async function recapSection(env, friday, prefix) {
 async function weeklyRecap(env, friday) {
   const v1 = await recapSection(env, friday, "result:");
   const orb = await recapSection(env, friday, "result:orb:");
+  const gap = await recapSection(env, friday, "result:gap:");
   await push(env, "Week recap",
-    `SWEEP & SHIFT (QQQ)\n${v1}\n\nORB (QQQM)\n${orb}`, "default", ["bar_chart"]);
+    `SWEEP & SHIFT (QQQ)\n${v1}\n\nORB (QQQM)\n${orb}\n\nGAP FILL (ONEQ)\n${gap}`, "default", ["bar_chart"]);
 }
 function tradeResult(order, exitPx, pnlOverride) {
   const dir = order.side === "buy" ? 1 : -1;
@@ -690,6 +691,120 @@ export async function orbTick(env, nowMs = Date.now(), dryRun = false) {
   return log;
 }
 
+// ════════════════════════════ GAP FILL on ONEQ (paper): fade opening gaps >= 0.2% back to yesterday's close
+export const GAP = { symbol: "ONEQ", minGap: 0.002, stopFrac: 0.5, entryFrom: 9 * 60 + 31, entryTo: 9 * 60 + 36, exitMin: 15 * 60 + 55, riskPct: 0.5, maxLev: 4 };
+const gapId = (day) => `ss-gap-${day}`;
+
+async function prevClose(env, symbol, nowMs) {
+  const today = etParts(nowMs).day;
+  const start = new Date(nowMs - 10 * 86400000).toISOString();
+  const end = new Date(Date.parse(today + "T00:00:00Z")).toISOString();
+  const r = await alpaca(env, DATA, `/v2/stocks/bars?symbols=${symbol}&timeframe=1Day&start=${start}&end=${end}&limit=20&feed=sip&adjustment=raw&sort=asc`);
+  if (!r.ok) throw new Error(`daily bars ${r.status}`);
+  const d = ((r.data.bars && r.data.bars[symbol]) || []).filter((x) => etParts(Date.parse(x.t)).day < today);
+  return d.length ? d[d.length - 1].c : null;
+}
+
+export async function gapTick(env, nowMs = Date.now(), dryRun = false) {
+  const now = etParts(nowMs);
+  const S = env.GAP_SYMBOL || GAP.symbol;
+  const log = { symbol: S, dryRun };
+  if (dryRun) env = { ...env, NTFY_TOPIC: "" };
+  if (now.dow === "Sat" || now.dow === "Sun") return { ...log, idle: "weekend", thinking: "Weekend. Next gap check Monday 09:31 ET." };
+  if (!dryRun && (now.min < GAP.entryFrom || now.min > GAP.exitMin + 1)) return { ...log, idle: "outside 09:31-15:56 ET" };
+  const keys = await getKeys(env);
+  if (!keys) return { ...log, idle: "waiting for Alpaca keys", thinking: "Waiting for Alpaca keys." };
+  env = { ...env, __keys: keys };
+  const r0 = await alpaca(env, PAPER, `/v2/orders:by_client_order_id?client_order_id=${gapId(now.day)}&nested=true`);
+  const existing = r0.ok ? r0.data : null;
+  log.order = existing ? existing.status : null;
+  const saved = env.STORE ? await env.STORE.get(`result:gap:${now.day}`, "json") : null;
+
+  if (!existing) {
+    if (now.min < GAP.entryFrom) { log.thinking = "Waiting for the 09:30 open to measure the overnight gap."; return log; }
+    const pc = await prevClose(env, S, nowMs);
+    const bars = await todaysBars(env, S, nowMs);
+    const first = bars.find((b) => b.t === 9 * 60 + 30);
+    if (!pc || !first) { log.thinking = "No open price or previous close in the data yet."; return log; }
+    const op = first.o, gap = op - pc, gp = gap / pc;
+    log.gap = { prevClose: pc, open: op, pct: +(gp * 100).toFixed(2) };
+    if (Math.abs(gp) < GAP.minGap) {
+      log.thinking = `Gap ${(gp * 100).toFixed(2)}% is under 0.2%. No trade today.`;
+      if (!dryRun && now.min === GAP.entryTo && !saved) await saveResult(env, now.day, { trade: false, symbol: S }, "gap");
+      return log;
+    }
+    const dir = gap > 0 ? -1 : 1;
+    const px = bars[bars.length - 1].c;
+    const stop = r2(op - dir * Math.abs(gap) * GAP.stopFrac), target = r2(pc);
+    const riskSh = Math.abs(px - stop);
+    const acct = await alpaca(env, PAPER, "/v2/account");
+    if (!acct.ok) throw new Error(`account ${acct.status}`);
+    const equity = Number(acct.data.equity), bp = Number(acct.data.buying_power);
+    const qty = riskSh > 0 ? Math.max(0, Math.min(Math.floor(equity * GAP.riskPct / 100 / riskSh), Math.floor(equity * GAP.maxLev / px), Math.floor(bp * 0.9 / px))) : 0;
+    const word = dir === 1 ? "long" : "short";
+    log.plan = { dir: dir === 1 ? "LONG" : "SHORT", qty, px, stop, target };
+    const stillValid = dir === 1 ? px < target && px > stop : px > target && px < stop;
+    if (now.min > GAP.entryTo || !stillValid) {
+      log.thinking = `Gap ${(gp * 100).toFixed(2)}% (${word} fade) but ${!stillValid ? "price already reached the target or stop" : "the entry window passed"}. No trade today.`;
+      return log;
+    }
+    log.thinking = `Gap ${gp > 0 ? "up" : "down"} ${(Math.abs(gp) * 100).toFixed(2)}%: fading it, ${word} ${qty} ${S} near ${px.toFixed(2)}, target yesterday's close ${target.toFixed(2)}, stop ${stop.toFixed(2)}.`;
+    if (dryRun || qty < 1) return log;
+    const order = {
+      symbol: S, qty: String(qty), side: dir === 1 ? "buy" : "sell", type: "market", time_in_force: "day",
+      order_class: "bracket", client_order_id: gapId(now.day), take_profit: { limit_price: target }, stop_loss: { stop_price: stop },
+    };
+    const r = await alpaca(env, PAPER, "/v2/orders", { method: "POST", body: JSON.stringify(order) });
+    if (r.ok) {
+      await push(env, `${S} GAP ${word.toUpperCase()} entered (paper)`,
+        `Gap     ${(gp * 100).toFixed(2)}% from ${pc.toFixed(2)}\nEntry   ~${px.toFixed(2)} (market)\nTarget  ${target.toFixed(2)} (gap filled)\n` +
+        `Stop    ${stop.toFixed(2)}\nSize    ${qty} sh | risk $${(riskSh * qty).toFixed(2)} (${GAP.riskPct}%)\nCloses  15:55 ET if still open`,
+        "high", ["arrows_counterclockwise", dir === 1 ? "chart_with_upwards_trend" : "chart_with_downwards_trend"]);
+      log.placed = order;
+    } else {
+      await push(env, `${S} GAP order FAILED`, `Alpaca said ${r.status}:\n${JSON.stringify(r.data).slice(0, 300)}`, "high", ["warning"]);
+      log.orderError = r.data;
+    }
+    return log;
+  }
+
+  const filledLeg = (existing.legs || []).find((l) => l.status === "filled");
+  if (filledLeg && !saved) {
+    const how = filledLeg.type === "limit" ? "target" : "stop";
+    if (!dryRun) {
+      const res = { ...tradeResult(existing, Number(filledLeg.filled_avg_price)), how };
+      await saveResult(env, now.day, res, "gap");
+      await push(env, `${S} GAP ${how === "target" ? "filled" : "stopped"} | ${money(res.pnl)}`,
+        `${res.dir} ${res.qty} sh\nIn  ${res.entry.toFixed(2)}  ->  Out ${res.exit.toFixed(2)}\nResult ${money(res.pnl)}${res.R != null ? ` (${rr(res.R)})` : ""}\nReason: ${how === "target" ? "gap filled" : "stop loss"}`,
+        "default", [how === "target" ? "dart" : "x"]);
+    }
+    log.thinking = how === "target" ? "Gap filled, target hit. Done until tomorrow." : "Stopped out. Done until tomorrow.";
+    return log;
+  }
+  if (now.min >= GAP.exitMin && !dryRun && !saved) {
+    const pos = await alpaca(env, PAPER, `/v2/positions/${S}`);
+    if (pos.ok && Number(pos.data.qty) !== 0) {
+      for (const leg of existing.legs || []) {
+        if (["new", "accepted", "held", "pending_new", "partially_filled"].includes(leg.status)) await alpaca(env, PAPER, `/v2/orders/${leg.id}`, { method: "DELETE" });
+      }
+      const closed = await alpaca(env, PAPER, `/v2/positions/${S}`, { method: "DELETE" });
+      if (closed.ok) {
+        const res = { ...tradeResult(existing, Number(pos.data.current_price), Number(pos.data.unrealized_pl)), how: "close" };
+        await saveResult(env, now.day, res, "gap");
+        await push(env, `${S} GAP closed at 15:55 | ${money(res.pnl)}`,
+          `${res.dir} ${res.qty} sh\nIn  ${res.entry.toFixed(2)}  ->  Out ~${res.exit.toFixed(2)}\nResult ${money(res.pnl)}${res.R != null ? ` (${rr(res.R)})` : ""}\nReason: end of day`,
+          "default", ["alarm_clock", res.pnl >= 0 ? "white_check_mark" : "x"]);
+      } else {
+        await push(env, `${S} CLOSE FAILED`, `Close your ${S} position in Alpaca.`, "urgent", ["warning"]);
+      }
+    }
+  }
+  const tl = (existing.legs || []).find((l) => l.type === "limit"), sl = (existing.legs || []).find((l) => l.type === "stop");
+  log.thinking = saved ? `Done today: ${saved.how || "no trade"} ${saved.pnl != null ? money(saved.pnl) : ""}`.trim()
+    : `Holding ${existing.side === "buy" ? "long" : "short"} ${existing.filled_qty || existing.qty} ${S}, waiting for the gap to fill at ${tl ? tl.limit_price : "-"} (stop ${sl ? sl.stop_price : "-"}). Closes 15:55 ET.`;
+  return log;
+}
+
 // ════════════════════════════ both bots, every minute
 export async function tickAll(env, nowMs = Date.now(), dryRun = false) {
   const now = etParts(nowMs);
@@ -697,6 +812,7 @@ export async function tickAll(env, nowMs = Date.now(), dryRun = false) {
   const errors = [];
   try { out.v1 = await tick(env, nowMs, dryRun); } catch (e) { errors.push("v1: " + (e && e.message || e)); out.v1 = { error: String(e && e.message || e) }; }
   try { out.orb = await orbTick(env, nowMs, dryRun); } catch (e) { errors.push("orb: " + (e && e.message || e)); out.orb = { error: String(e && e.message || e) }; }
+  try { out.gap = await gapTick(env, nowMs, dryRun); } catch (e) { errors.push("gap: " + (e && e.message || e)); out.gap = { error: String(e && e.message || e) }; }
   if (!dryRun && now.dow === "Fri" && now.min === ORB.exitMin + 10) await weeklyRecap(env, now.day);
   if (errors.length && !dryRun) throw new Error(errors.join(" | "));
   return out;
@@ -716,7 +832,7 @@ export async function dashboardState(env, nowMs = Date.now()) {
     q("/v2/account/portfolio/history?period=1M&timeframe=1D"),
   ]);
   const bots = await tickAll(env, nowMs, true);
-  const botOf = (o) => (String(o.client_order_id || "").startsWith("ss-v1-") ? "Sweep & Shift" : String(o.client_order_id || "").startsWith("ss-orb-") ? "ORB" : "manual");
+  const botOf = (o) => (String(o.client_order_id || "").startsWith("ss-v1-") ? "Sweep & Shift" : String(o.client_order_id || "").startsWith("ss-orb-") ? "ORB" : String(o.client_order_id || "").startsWith("ss-gap-") ? "Gap fill" : "manual");
   const slimOrder = (o) => ({
     bot: botOf(o), symbol: o.symbol, side: o.side, qty: o.qty, filled_qty: o.filled_qty, type: o.type, status: o.status,
     limit: o.limit_price, stop: o.stop_price, avg: o.filled_avg_price, submitted: o.submitted_at, filled: o.filled_at,

@@ -129,7 +129,7 @@ main { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
 .empty { color: var(--dim); padding: 24px 0; text-align: center; }
 
 /* ── bots board */
-.board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 @media (max-width: 1100px) { .board { grid-template-columns: minmax(0, 1fr); } }
 .bot { border: 1px solid var(--line-2); background: var(--panel); min-width: 0; }
 .bot-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px dashed var(--line-2); }
@@ -185,7 +185,7 @@ td.n, th.n { text-align: right; }
 <div class="sky-wrap">
   <div class="hero-title">
     <pre class="sky" id="sky" aria-hidden="true"></pre>
-    <div class="hero-label">TRADING HQ<small id="hero-sub">two bots &middot; nasdaq-100 &middot; paper account</small></div>
+    <div class="hero-label">TRADING HQ<small id="hero-sub">three bots &middot; nasdaq &middot; paper account</small></div>
   </div>
   <div class="tape" aria-label="Live summary"><span class="tape-in" id="tape">loading feed ///</span></div>
 </div>
@@ -247,7 +247,7 @@ td.n, th.n { text-align: right; }
       <div class="tw" id="fill"></div>
     </section>
 
-    <p class="foot">PAPER ACCOUNT &middot; SWEEP &amp; SHIFT V1 ON QQQ &middot; ORB ON QQQM &middot; NOT FINANCIAL ADVICE</p>
+    <p class="foot">PAPER ACCOUNT &middot; SWEEP &amp; SHIFT V1 ON QQQ &middot; ORB ON QQQM &middot; GAP FILL ON ONEQ &middot; NOT FINANCIAL ADVICE</p>
   </main>
 </div>
 
@@ -379,13 +379,22 @@ td.n, th.n { text-align: right; }
       return m[b.state] || ["standby", ""];
     }
     if (/^Holding/.test(t)) return ["in trade", "good pulse"];
-    if (/^(Done|Stopped|No ORB|First 5-minute candle closed flat)/.test(t) || /passed without/.test(t)) return ["done today", ""];
+    if (/^(Done|Stopped|No ORB|Gap filled|First 5-minute candle closed flat)/.test(t) || /passed without|No trade today/.test(t)) return ["done today", ""];
     if (b.plan) return ["armed", "warn pulse"];
     return ["standby", "cyan"];
   }
   function botCard(kind, b) {
     const [label, tone] = botStatus(b, kind);
     const isV1 = kind === "v1";
+    if (kind === "gap") {
+      const g = b && b.gap, pl = b && b.plan;
+      const props = [["Symbol", "ONEQ"], ["Setup", "fade opening gaps of 0.2%+"], ["Window", "enter 09:31, close 15:55 ET"],
+        ["Gap", g ? `${g.pct > 0 ? "+" : ""}${g.pct}% (open ${num(g.open)} vs ${num(g.prevClose)})` : "--"],
+        ["Plan", pl ? `${pl.dir} ${pl.qty} tgt ${num(pl.target)} stop ${num(pl.stop)}` : "--"], ["Order", b && b.order ? b.order : "none today"]];
+      return `<article class="bot"><div class="bot-h"><h3>Gap Fill</h3><span class="tk">GAP // ONEQ</span><span class="chip ${tone}">${esc(label)}</span></div>` +
+        `<p class="think">${esc((b && (b.thinking || b.error || b.idle)) || "No data yet.")}</p>` +
+        `<dl class="props">${props.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></article>`;
+    }
     const props = isV1 ? [
       ["Symbol", "QQQ"], ["Setup", "premarket sweep, break of structure, FVG"], ["Window", "09:30-11:15 ET, flat 12:00"],
       ["Levels", b && b.psh != null ? `high ${num(b.psh)} / low ${num(b.psl)}` : "--"],
@@ -434,7 +443,7 @@ td.n, th.n { text-align: right; }
     $("mkt").className = "chip " + (c.is_open ? "good pulse" : "");
     $("mkt").textContent = c.is_open ? `market open · closes ${hm(Date.parse(c.next_close))}` : (c.next_open ? `market closed · opens ${et(Date.parse(c.next_open), { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}` : "market --");
 
-    $("board").innerHTML = botCard("v1", s.bots && s.bots.v1) + botCard("orb", s.bots && s.bots.orb);
+    $("board").innerHTML = botCard("v1", s.bots && s.bots.v1) + botCard("orb", s.bots && s.bots.orb) + botCard("gap", s.bots && s.bots.gap);
 
     const pos = s.positions || [];
     $("pos-sub").textContent = pos.length ? `${pos.length} open` : "flat";
@@ -454,7 +463,7 @@ td.n, th.n { text-align: right; }
 
     const log = s.log || [];
     $("tlog").innerHTML = table([["Date"], ["Bot"], ["Symbol"], ["Side"], ["Qty", 1], ["In", 1], ["Out", 1], ["P/L", 1], ["R", 1], ["Exit"]],
-      log.filter((x) => x.trade).map((x) => `<tr><td>${esc(x.day)}</td><td><span class="tag bot">${x.strategy === "orb" ? "ORB" : "Sweep &amp; Shift"}</span></td><td>${esc(x.symbol || (x.strategy === "orb" ? "QQQM" : "QQQ"))}</td><td>${sideTag(x.dir)}</td><td class="n">${esc(x.qty)}</td><td class="n">${num(x.entry)}</td><td class="n">${num(x.exit)}</td><td class="n ${cls(x.pnl)}">${usd(x.pnl, true)}</td><td class="n ${cls(x.R)}">${x.R == null ? "--" : (x.R > 0 ? "+" : "") + x.R.toFixed(2)}</td><td>${esc(x.how || "")}</td></tr>`),
+      log.filter((x) => x.trade).map((x) => `<tr><td>${esc(x.day)}</td><td><span class="tag bot">${x.strategy === "orb" ? "ORB" : x.strategy === "gap" ? "Gap fill" : "Sweep &amp; Shift"}</span></td><td>${esc(x.symbol || ({ orb: "QQQM", gap: "ONEQ" }[x.strategy] || "QQQ"))}</td><td>${sideTag(x.dir)}</td><td class="n">${esc(x.qty)}</td><td class="n">${num(x.entry)}</td><td class="n">${num(x.exit)}</td><td class="n ${cls(x.pnl)}">${usd(x.pnl, true)}</td><td class="n ${cls(x.R)}">${x.R == null ? "--" : (x.R > 0 ? "+" : "") + x.R.toFixed(2)}</td><td>${esc(x.how || "")}</td></tr>`),
       "No finished bot trades yet. Results land here after each trade closes.");
 
     const fills = s.fills || [];
@@ -468,6 +477,7 @@ td.n, th.n { text-align: right; }
       `<b>MARKET</b> ${c.is_open ? "OPEN" : "CLOSED"}`,
       `<b>SWEEP&amp;SHIFT // QQQ</b> ${esc(botStatus(b1, "v1")[0].toUpperCase())}`,
       `<b>ORB // QQQM</b> ${esc(botStatus(b2, "orb")[0].toUpperCase())}`,
+      `<b>GAP // ONEQ</b> ${esc(botStatus(s.bots && s.bots.gap, "gap")[0].toUpperCase())}`,
       ...pos.map((p) => `<b>${esc(p.symbol)}</b> ${num(p.price)} <span class="${cls(p.pl)}">${esc(usd(p.pl, true))}</span>`),
     ];
     $("tape").innerHTML = (items.join(" &nbsp;/// &nbsp;") + " &nbsp;/// &nbsp;").repeat(2);
