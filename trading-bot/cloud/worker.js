@@ -1,3 +1,4 @@
+import { DASHBOARD_HTML } from "./dashboard.js";
 // Sweep & Shift cloud bot — Cloudflare Worker.
 // Every minute: pull real-time QQQ 5m bars from Alpaca (free IEX feed), run the strategy, and on an
 // entry place ONE bracket order (entry + stop + target) on your Alpaca PAPER account; close at the
@@ -340,20 +341,25 @@ export async function push(env, title, message, priority = "default", tags = [])
 const money = (x) => `${x < 0 ? "-" : "+"}$${Math.abs(x).toFixed(2)}`;
 const rr = (x) => `${x < 0 ? "" : "+"}${x.toFixed(2)}R`;
 const dayLabel = (day) => new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
-async function saveResult(env, day, res) {
-  if (env.STORE) await env.STORE.put(`result:${day}`, JSON.stringify(res), { expirationTtl: 40 * 86400 });
+async function saveResult(env, day, res, strategy = "v1") {
+  if (!env.STORE) return;
+  const key = strategy === "v1" ? `result:${day}` : `result:${strategy}:${day}`;
+  await env.STORE.put(key, JSON.stringify(res), { expirationTtl: 40 * 86400 });
+  const log = (await env.STORE.get("log", "json")) || [];
+  log.push({ day, strategy, ...res });
+  await env.STORE.put("log", JSON.stringify(log.slice(-300)));
 }
 function addDays(day, n) {
   const d = new Date(day + "T12:00:00Z");
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
-async function weeklyRecap(env, symbol, friday) {
+async function recapSection(env, friday, prefix) {
   const lines = [];
   let n = 0, wins = 0, pnl = 0, R = 0;
   for (let k = -4; k <= 0; k++) {
     const day = addDays(friday, k);
-    const v = env.STORE ? await env.STORE.get(`result:${day}`, "json") : null;
+    const v = env.STORE ? await env.STORE.get(`${prefix}${day}`, "json") : null;
     const wd = dayLabel(day).split(",")[0];
     if (!v) { lines.push(`${wd}  -`); continue; }
     if (v.skip) { lines.push(`${wd}  ${v.skip}`); continue; }
@@ -362,7 +368,13 @@ async function weeklyRecap(env, symbol, friday) {
     lines.push(`${wd}  ${v.dir} ${money(v.pnl)}${v.R != null ? ` (${rr(v.R)})` : ""} ${v.how}`);
   }
   const head = n ? `Trades ${n} | Wins ${wins} | Losses ${n - wins}\nP/L ${money(pnl)} (${rr(R)})` : "No trades this week";
-  await push(env, `${symbol} week recap`, `${head}\n\n${lines.join("\n")}`, "default", ["bar_chart"]);
+  return `${head}\n${lines.join("\n")}`;
+}
+async function weeklyRecap(env, friday) {
+  const v1 = await recapSection(env, friday, "result:");
+  const orb = await recapSection(env, friday, "result:orb:");
+  await push(env, "Week recap",
+    `SWEEP & SHIFT (QQQ)\n${v1}\n\nORB (QQQM)\n${orb}`, "default", ["bar_chart"]);
 }
 function tradeResult(order, exitPx, pnlOverride) {
   const dir = order.side === "buy" ? 1 : -1;
@@ -372,7 +384,7 @@ function tradeResult(order, exitPx, pnlOverride) {
   const riskSh = stopLeg && stopLeg.stop_price ? Math.abs(entry - Number(stopLeg.stop_price)) : null;
   const pnl = pnlOverride != null ? pnlOverride : (exitPx - entry) * dir * qty;
   const R = riskSh ? pnl / (riskSh * qty) : null;
-  return { trade: true, dir: dir === 1 ? "LONG" : "SHORT", qty, entry, exit: exitPx, pnl, R };
+  return { trade: true, symbol: order.symbol, dir: dir === 1 ? "LONG" : "SHORT", qty, entry, exit: exitPx, pnl, R };
 }
 
 async function todaysBars(env, symbol, nowMs) {
@@ -409,20 +421,18 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
   const log = { now: `${now.day} ${hhmm(now.min)} ET`, symbol, dryRun };
   if (dryRun) env = { ...env, NTFY_TOPIC: "" };            // status page: no pushes, no orders
   if (now.dow === "Sat" || now.dow === "Sun") return { ...log, idle: "weekend" };
-  if (now.min < 9 * 60 + 25 || now.min > P.hardFlat + 10) return { ...log, idle: "outside 09:25-12:10 ET" };
-
-  if (now.dow === "Fri" && now.min === P.hardFlat + 5 && !dryRun) await weeklyRecap(env, symbol, now.day);
+  if (!dryRun && (now.min < 9 * 60 + 25 || now.min > P.hardFlat + 10)) return { ...log, idle: "outside 09:25-12:10 ET" };
 
   if (FOMC.has(now.day)) {
     if (now.min === 9 * 60 + 25 && !dryRun) {
       await push(env, `${symbol} | no trading today`, `${dayLabel(now.day)}: FOMC day (Fed decision 14:00 ET).\nBot sits out.`, "low", ["calendar"]);
       await saveResult(env, now.day, { skip: "FOMC" });
     }
-    return { ...log, idle: "FOMC day" };
+    return { ...log, idle: "FOMC day", thinking: "FOMC day (Fed decision 14:00 ET). Sitting out today." };
   }
 
   const keys = await getKeys(env);
-  if (!keys) return { ...log, idle: "waiting for Alpaca keys: open /setup" };
+  if (!keys) return { ...log, idle: "waiting for Alpaca keys: open /setup", thinking: "Waiting for Alpaca keys." };
   env = { ...env, __keys: keys };
   const acct = await alpaca(env, PAPER, "/v2/account");
   if (!acct.ok) throw new Error(`account ${acct.status}: ${JSON.stringify(acct.data).slice(0, 200)}`);
@@ -444,6 +454,12 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
 
   const existing = await getBotOrder(env, now.day);
   log.order = existing ? existing.status : null;
+  log.thinking = explainV1(s, P, now);
+  log.timeline = [...s.records, ...(s.rec ? [{ ...s.rec, open: true }] : [])].map((r) => ({
+    time: hhmm(etParts(r.sweepTs).min), dir: r.dir === LONG ? "LONG" : "SHORT", swept: r.sweepExtreme,
+    structure: r.structure ?? null, fvg: r.fvgTop != null ? [r.fvgBottom, r.fvgTop] : null,
+    outcome: r.open ? "in progress" : r.exitReason ? `${r.exitReason} ${rr(r.R)}` : (SKIP_TEXT[r.skip] || r.skip || ""),
+  }));
 
   // ── entry: engine entered on the latest completed bar and we have no order yet today
   const tr = s.trade;
@@ -479,7 +495,7 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
   }
 
   // ── time exit: after hard flat, close our position and cancel its bracket legs
-  if (now.min >= P.hardFlat && existing && !dryRun) {
+  if (now.min >= P.hardFlat && now.min <= P.hardFlat + 10 && existing && !dryRun) {
     const pos = await alpaca(env, PAPER, `/v2/positions/${symbol}`);
     if (pos.ok && Number(pos.data.qty) !== 0) {
       for (const leg of existing.legs || []) {
@@ -515,11 +531,216 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
         await push(env, `${symbol} order ${existing.status}`, `Bot order status: ${existing.status}. Check Alpaca.`, "default", ["grey_question"]);
       }
     }
-  } else if (now.min === P.hardFlat && !existing && !dryRun) {
+  } else if (now.min === P.hardFlat && !existing && !dryRun && !FOMC.has(now.day)) {
     await saveResult(env, now.day, { trade: false });
     await push(env, `${symbol} | no trade today`, "No valid setup between 09:30 and 11:15 ET.", "min", ["zzz"]);
   }
   return log;
+}
+
+// ════════════════════════════ plain-English "what is the bot thinking"
+const SKIP_TEXT = {
+  superseded_by_new_sweep: "replaced by a newer sweep", sweep_extreme_broken: "price ran through the sweep wick",
+  bos_timeout: "no break of structure in time", no_structure_level: "no swing point to break",
+  no_fvg: "no fair value gap formed", window_closed: "entry window closed", pullback_timeout: "no pullback in time",
+  point_1_broken: "price broke the sweep wick", not_in_discount: "entry above the 50% level",
+  not_in_premium: "entry below the 50% level", rr_below_min: "reward too small for the risk",
+  size_zero: "size rounded to 0", no_target: "no target", hard_flat: "time ran out", end_of_data: "day ended",
+};
+export function explainV1(s, P, now) {
+  const f = (x) => (x == null ? "-" : Number(x).toFixed(2));
+  const side = s.dir === LONG ? "long" : "short";
+  if (now.min < P.pmStart) return "Night mode. Premarket levels start forming at 08:00 ET.";
+  if (now.min < P.pmEnd) return `Building the premarket range (08:00-09:25 ET). So far high ${f(s.psh)}, low ${f(s.psl)}.`;
+  switch (s.state) {
+    case "IDLE": return "Levels set. Waiting for the 09:30 open.";
+    case "WATCH_SWEEP": return `Watching for a sweep: a candle that wicks above ${f(s.psh)} or below ${f(s.psl)} and closes back inside. Window closes ${hhmm(P.winEnd)} ET.`;
+    case "WAIT_BOS": return `Premarket ${s.dir === LONG ? "low" : "high"} swept (wick ${f(s.p1)}). Waiting for a strong candle to close ${s.dir === LONG ? "above" : "below"} ${f(s.structure)} within ${P.bosTimeout} candles.`;
+    case "MARK_ZONE": return `Structure broke ${s.dir === LONG ? "up" : "down"}. Looking for the fair value gap the move left behind.`;
+    case "WAIT_PULLBACK": return `Gap marked at ${f(s.fvg.bottom)}-${f(s.fvg.top)}. Waiting for price to pull back into it for a ${side}.`;
+    case "WAIT_TRIGGER": return `Price is inside the gap. Entry when a candle closes ${s.dir === LONG ? "above " + f(s.fvg.top) : "below " + f(s.fvg.bottom)}.`;
+    case "IN_TRADE": { const t = s.trade; return `In a ${side}: ~${f(t.planned)}, stop ${f(t.stop)}, target ${f(t.target)}. Auto-close ${hhmm(P.hardFlat)} ET.`; }
+    default: {
+      if (s.trade) {
+        const why = s.trade.reasons.at(-1);
+        return `Traded today: ${side}, ${why === "hard_flat" ? "closed at " + hhmm(P.hardFlat) : why} (${rr(s.trade.R)} in the model). Done until tomorrow.`;
+      }
+      if (s.skip === "no_premarket_data") return "No premarket data today, so no levels. Sitting out.";
+      const last = s.records.at(-1);
+      return last ? `Done for today. Last setup ended: ${SKIP_TEXT[last.skip] || last.skip}.` : "Done for today. No sweep in the window.";
+    }
+  }
+}
+
+// ════════════════════════════ ORB: 5-minute opening range breakout on QQQM (paper)
+export const ORB = { symbol: "QQQM", atrFrac: 0.10, atrLen: 14, entryFrom: 9 * 60 + 35, entryTo: 9 * 60 + 40, exitMin: 15 * 60 + 55, riskPct: 0.5, maxLev: 4 };
+const orbId = (day) => `ss-orb-${day}`;
+
+export async function dailyATR(env, symbol, nowMs, n = ORB.atrLen) {
+  const today = etParts(nowMs).day;
+  const start = new Date(nowMs - 45 * 86400000).toISOString();
+  const end = new Date(Date.parse(today + "T00:00:00Z")).toISOString();
+  const r = await alpaca(env, DATA, `/v2/stocks/bars?symbols=${symbol}&timeframe=1Day&start=${start}&end=${end}&limit=100&feed=sip&adjustment=raw&sort=asc`);
+  if (!r.ok) throw new Error(`daily bars ${r.status}: ${JSON.stringify(r.data).slice(0, 200)}`);
+  const d = ((r.data.bars && r.data.bars[symbol]) || []).filter((x) => etParts(Date.parse(x.t)).day < today);
+  const trs = [];
+  for (let k = 0; k < d.length; k++) {
+    const pc = k ? d[k - 1].c : null;
+    trs.push(pc == null ? d[k].h - d[k].l : Math.max(d[k].h - d[k].l, Math.abs(d[k].h - pc), Math.abs(d[k].l - pc)));
+  }
+  if (trs.length < n) return null;
+  return trs.slice(-n).reduce((a, b) => a + b, 0) / n;
+}
+
+export async function orbTick(env, nowMs = Date.now(), dryRun = false) {
+  const now = etParts(nowMs);
+  const S = env.ORB_SYMBOL || ORB.symbol;
+  const log = { symbol: S, dryRun };
+  if (dryRun) env = { ...env, NTFY_TOPIC: "" };
+  if (now.dow === "Sat" || now.dow === "Sun") return { ...log, idle: "weekend", thinking: "Weekend. Next opening range Monday 09:30 ET." };
+  if (!dryRun && (now.min < ORB.entryFrom || now.min > ORB.exitMin + 1)) return { ...log, idle: "outside 09:35-15:56 ET" };
+  const keys = await getKeys(env);
+  if (!keys) return { ...log, idle: "waiting for Alpaca keys", thinking: "Waiting for Alpaca keys." };
+  env = { ...env, __keys: keys };
+  const r0 = await alpaca(env, PAPER, `/v2/orders:by_client_order_id?client_order_id=${orbId(now.day)}&nested=true`);
+  const existing = r0.ok ? r0.data : null;
+  log.order = existing ? existing.status : null;
+  const saved = env.STORE ? await env.STORE.get(`result:orb:${now.day}`, "json") : null;
+
+  if (!existing) {
+    if (now.min < ORB.entryFrom) { log.thinking = "Waiting for the first 5-minute candle (09:30-09:35 ET)."; return log; }
+    const bars = await todaysBars(env, S, nowMs);
+    const first = bars.find((b) => b.t === 9 * 60 + 30);
+    if (!first) { log.thinking = "No 09:30 candle in the data yet."; return log; }
+    if (first.c === first.o) {
+      log.thinking = "First 5-minute candle closed flat. No trade today.";
+      if (!dryRun && now.min === ORB.entryTo && !saved) await saveResult(env, now.day, { trade: false, symbol: S }, "orb");
+      return log;
+    }
+    const dir = first.c > first.o ? 1 : -1;
+    const atr = await dailyATR(env, S, nowMs);
+    if (!atr) { log.thinking = "Not enough daily history for the ATR stop."; return log; }
+    const acct = await alpaca(env, PAPER, "/v2/account");
+    if (!acct.ok) throw new Error(`account ${acct.status}`);
+    const equity = Number(acct.data.equity), bp = Number(acct.data.buying_power);
+    const px = bars[bars.length - 1].c, riskSh = ORB.atrFrac * atr;
+    const qty = Math.max(0, Math.min(Math.floor(equity * ORB.riskPct / 100 / riskSh), Math.floor(equity * ORB.maxLev / px), Math.floor(bp * 0.9 / px)));
+    const stop = r2(px - dir * riskSh);
+    const word = dir === 1 ? "long" : "short";
+    log.plan = { dir: dir === 1 ? "LONG" : "SHORT", qty, px, stop, atr: r2(atr) };
+    if (now.min > ORB.entryTo) {
+      log.thinking = `First candle was ${dir === 1 ? "green" : "red"} (${word}), but the entry window (09:35-09:40) passed without an order. No ORB trade today.`;
+      return log;
+    }
+    log.thinking = `First candle ${dir === 1 ? "green" : "red"}: going ${word} ${qty} ${S} near ${px.toFixed(2)}, stop ${stop.toFixed(2)} (10% of ATR ${atr.toFixed(2)}). Holds until 15:55 ET.`;
+    if (dryRun || qty < 1) return log;
+    const order = {
+      symbol: S, qty: String(qty), side: dir === 1 ? "buy" : "sell", type: "market", time_in_force: "day",
+      order_class: "oto", client_order_id: orbId(now.day), stop_loss: { stop_price: stop },
+    };
+    const r = await alpaca(env, PAPER, "/v2/orders", { method: "POST", body: JSON.stringify(order) });
+    if (r.ok) {
+      await push(env, `${S} ORB ${word.toUpperCase()} entered (paper)`,
+        `Entry   ~${px.toFixed(2)} (market)\nStop    ${stop.toFixed(2)}  (10% ATR = ${riskSh.toFixed(2)}/sh)\n` +
+        `Size    ${qty} sh | risk $${(riskSh * qty).toFixed(2)} (${ORB.riskPct}%)\nCloses  15:55 ET`,
+        "high", ["rocket", dir === 1 ? "chart_with_upwards_trend" : "chart_with_downwards_trend"]);
+      log.placed = order;
+    } else {
+      await push(env, `${S} ORB order FAILED`, `Alpaca said ${r.status}:\n${JSON.stringify(r.data).slice(0, 300)}`, "high", ["warning"]);
+      log.orderError = r.data;
+    }
+    return log;
+  }
+
+  const stopLeg = (existing.legs || []).find((l) => l.type === "stop");
+  if (stopLeg && stopLeg.status === "filled" && !saved) {
+    if (!dryRun) {
+      const res = { ...tradeResult(existing, Number(stopLeg.filled_avg_price)), how: "stop" };
+      await saveResult(env, now.day, res, "orb");
+      await push(env, `${S} ORB stopped | ${money(res.pnl)}`,
+        `${res.dir} ${res.qty} sh\nIn  ${res.entry.toFixed(2)}  ->  Out ${res.exit.toFixed(2)}\nResult ${money(res.pnl)}${res.R != null ? ` (${rr(res.R)})` : ""}\nReason: stop loss`,
+        "default", ["x"]);
+    }
+    log.thinking = "Stopped out earlier today. Done until tomorrow.";
+    return log;
+  }
+  if (now.min >= ORB.exitMin && !dryRun && !saved) {
+    const pos = await alpaca(env, PAPER, `/v2/positions/${S}`);
+    if (pos.ok && Number(pos.data.qty) !== 0) {
+      for (const leg of existing.legs || []) {
+        if (["new", "accepted", "held", "pending_new", "partially_filled"].includes(leg.status)) {
+          await alpaca(env, PAPER, `/v2/orders/${leg.id}`, { method: "DELETE" });
+        }
+      }
+      const closed = await alpaca(env, PAPER, `/v2/positions/${S}`, { method: "DELETE" });
+      if (closed.ok) {
+        const res = { ...tradeResult(existing, Number(pos.data.current_price), Number(pos.data.unrealized_pl)), how: "close" };
+        await saveResult(env, now.day, res, "orb");
+        await push(env, `${S} ORB closed at 15:55 | ${money(res.pnl)}`,
+          `${res.dir} ${res.qty} sh\nIn  ${res.entry.toFixed(2)}  ->  Out ~${res.exit.toFixed(2)}\nResult ${money(res.pnl)}${res.R != null ? ` (${rr(res.R)})` : ""}\nReason: end of day`,
+          "default", ["alarm_clock", res.pnl >= 0 ? "white_check_mark" : "x"]);
+      } else {
+        await push(env, `${S} CLOSE FAILED`, `Close your ${S} position in Alpaca.\n${closed.status}: ${JSON.stringify(closed.data).slice(0, 200)}`, "urgent", ["warning"]);
+      }
+      log.timeExit = closed.ok;
+    }
+  }
+  log.thinking = saved ? `Done today: ${saved.how || "no trade"} ${saved.pnl != null ? money(saved.pnl) : ""}`.trim()
+    : `Holding ${existing.side === "buy" ? "long" : "short"} ${existing.filled_qty || existing.qty} ${S}${existing.filled_avg_price ? " from " + Number(existing.filled_avg_price).toFixed(2) : ""}, stop ${stopLeg ? stopLeg.stop_price : "-"}. Closes 15:55 ET.`;
+  return log;
+}
+
+// ════════════════════════════ both bots, every minute
+export async function tickAll(env, nowMs = Date.now(), dryRun = false) {
+  const now = etParts(nowMs);
+  const out = { now: `${now.day} ${hhmm(now.min)} ET` };
+  const errors = [];
+  try { out.v1 = await tick(env, nowMs, dryRun); } catch (e) { errors.push("v1: " + (e && e.message || e)); out.v1 = { error: String(e && e.message || e) }; }
+  try { out.orb = await orbTick(env, nowMs, dryRun); } catch (e) { errors.push("orb: " + (e && e.message || e)); out.orb = { error: String(e && e.message || e) }; }
+  if (!dryRun && now.dow === "Fri" && now.min === ORB.exitMin + 10) await weeklyRecap(env, now.day);
+  if (errors.length && !dryRun) throw new Error(errors.join(" | "));
+  return out;
+}
+
+// ════════════════════════════ dashboard data
+export async function dashboardState(env, nowMs = Date.now()) {
+  const keys = await getKeys(env);
+  if (!keys) return { setup: false };
+  const e = { ...env, __keys: keys, NTFY_TOPIC: "" };
+  const q = (path, base = PAPER) => alpaca(e, base, path).then((r) => (r.ok ? r.data : null)).catch(() => null);
+  const [acct, clock, positions, open, closed, h1d, h1m] = await Promise.all([
+    q("/v2/account"), q("/v2/clock"), q("/v2/positions"),
+    q("/v2/orders?status=open&nested=true&limit=50"),
+    q("/v2/orders?status=closed&nested=true&limit=100&direction=desc"),
+    q("/v2/account/portfolio/history?period=1D&timeframe=5Min"),
+    q("/v2/account/portfolio/history?period=1M&timeframe=1D"),
+  ]);
+  const bots = await tickAll(env, nowMs, true);
+  const botOf = (o) => (String(o.client_order_id || "").startsWith("ss-v1-") ? "Sweep & Shift" : String(o.client_order_id || "").startsWith("ss-orb-") ? "ORB" : "manual");
+  const slimOrder = (o) => ({
+    bot: botOf(o), symbol: o.symbol, side: o.side, qty: o.qty, filled_qty: o.filled_qty, type: o.type, status: o.status,
+    limit: o.limit_price, stop: o.stop_price, avg: o.filled_avg_price, submitted: o.submitted_at, filled: o.filled_at,
+    legs: (o.legs || []).map((l) => ({ type: l.type, status: l.status, limit: l.limit_price, stop: l.stop_price, avg: l.filled_avg_price })),
+  });
+  const hist = (h) => (h && h.timestamp ? h.timestamp.map((t, i) => [t * 1000, h.equity[i]]).filter((x) => x[1] != null) : []);
+  return {
+    setup: true,
+    now: nowMs,
+    account: acct && {
+      equity: +acct.equity, last_equity: +acct.last_equity, cash: +acct.cash, buying_power: +acct.buying_power,
+      status: acct.status, paper: true,
+    },
+    clock: clock && { is_open: clock.is_open, next_open: clock.next_open, next_close: clock.next_close },
+    positions: (positions || []).map((x) => ({
+      symbol: x.symbol, side: x.side, qty: +x.qty, avg: +x.avg_entry_price, price: +x.current_price,
+      value: +x.market_value, pl: +x.unrealized_pl, pl_pct: +x.unrealized_plpc, day_pl: +x.unrealized_intraday_pl,
+    })),
+    open: (open || []).map(slimOrder),
+    fills: (closed || []).filter((o) => +o.filled_qty > 0).slice(0, 40).map(slimOrder),
+    history: { day: hist(h1d), month: hist(h1m) },
+    bots,
+    log: env.STORE ? ((await env.STORE.get("log", "json")) || []).slice(-60).reverse() : [],
+  };
 }
 
 // ════════════════════════════ Worker entry points
@@ -527,7 +748,7 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
       try {
-        await tick(env, event.scheduledTime || Date.now());
+        await tickAll(env, event.scheduledTime || Date.now());
       } catch (e) {
         const m = etParts(Date.now()).min;
         if (m % 30 === 0) await push(env, "Bot error", String(e && e.message || e).slice(0, 300) + "\n(repeats every 30 min while it lasts)", "high", ["warning"]);
@@ -541,12 +762,22 @@ export default {
       return new Response("Sweep & Shift bot: ok\n", { headers: { "content-type": "text/plain" } });
     }
     if (url.pathname === "/setup") return setupPage(req, env, url);
+    if (url.pathname === "/") {
+      return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    }
+    if (url.pathname === "/api/state") {
+      try {
+        return new Response(JSON.stringify(await dashboardState(env, Date.now())), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+      } catch (e) {
+        return new Response(JSON.stringify({ error: String(e && e.message || e) }), { status: 500, headers: { "content-type": "application/json" } });
+      }
+    }
     if (url.pathname === "/test") {
       await push(env, "Test push", "Phone alerts work.\nTap to open your Alpaca paper dashboard.", "default", ["white_check_mark"]);
       return new Response("test push sent\n");
     }
     try {
-      const out = await tick(env, Date.now(), true);
+      const out = await tickAll(env, Date.now(), true);
       return new Response(JSON.stringify(out, null, 2), { headers: { "content-type": "application/json" } });
     } catch (e) {
       return new Response("error: " + (e && e.message || e), { status: 500 });

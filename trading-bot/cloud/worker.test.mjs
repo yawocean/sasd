@@ -1,7 +1,7 @@
 // node --test cloud/   — engine + broker logic against a fake Alpaca / ntfy (no network).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Session, SPEC, V1, tick } from "./worker.js";
+import { Session, SPEC, V1, tick, tickAll, orbTick, dashboardState, explainV1 } from "./worker.js";
 
 // Same scripted day as tests/test_strategy.py: PSL 100 swept at 09:50, BOS 10:00, FVG [103,104],
 // leg high 114, touch 10:20, push-out close 105 at 10:25 -> long.
@@ -40,24 +40,59 @@ test("engine: spec target = opposite level, v1 target = 2R", () => {
   }
 });
 
-function fakeAlpaca({ order = null, position = null } = {}) {
+// ORB test day: QQQM first candle 09:30 green (100 -> 101), then drifts; daily bars give ATR = 10.
+function orbBars(day = DAY) {
+  const out = [];
+  for (let m = 9 * 60 + 30; m < 16 * 60; m += 5) {
+    const hh = String(Math.floor(m / 60)).padStart(2, "0"), mm = String(m % 60).padStart(2, "0");
+    const o = m === 570 ? 100 : 101;
+    out.push({ t: new Date(Date.parse(`${day}T${hh}:${mm}:00-05:00`)).toISOString(), o, h: o + 0.5, l: o - 0.5, c: m === 570 ? 101 : 101 });
+  }
+  return out;
+}
+function dailyBars() {
+  const out = [];
+  for (let k = 20; k >= 1; k--) {
+    const d = new Date(Date.parse(`${DAY}T16:00:00Z`) - k * 86400000).toISOString();
+    out.push({ t: d, o: 100, h: 105, l: 95, c: 100 });
+  }
+  return out;
+}
+
+function fakeAlpaca({ order = null, position = null, orbOrder = null, orbPosition = null, flat = false } = {}) {
   const calls = [], pushes = [];
-  const state = { order, position };
+  const state = { order, position, orbOrder, orbPosition };
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url), method = init.method || "GET";
     calls.push({ method, path: u.pathname + u.search, body: init.body });
     const json = (o, status = 200) => new Response(JSON.stringify(o), { status });
     if (u.hostname === "ntfy.sh") { pushes.push(JSON.parse(init.body)); return new Response("{}"); }
-    if (u.pathname === "/v2/account") return json({ equity: "100000" });
+    if (u.pathname === "/v2/account") return json({ equity: "100000", last_equity: "99500", cash: "100000", buying_power: "400000", status: "ACTIVE" });
+    if (u.pathname === "/v2/clock") return json({ is_open: true, next_open: "2025-03-05T14:30:00Z", next_close: "2025-03-04T21:00:00Z" });
+    if (u.pathname === "/v2/positions" && method === "GET") return json(state.position ? [{ symbol: "QQQ", side: "long", ...state.position }] : []);
+    if (u.pathname === "/v2/account/portfolio/history") return json({ timestamp: [1, 2, 3], equity: [99500, 99800, 100000] });
+    if (u.pathname === "/v2/orders" && method === "GET") return json([]);
     if (u.pathname === "/v2/stocks/bars") {
+      const sym = u.searchParams.get("symbols");
+      if (u.searchParams.get("timeframe") === "1Day") return json({ bars: { [sym]: dailyBars() } });
+      if (sym === "QQQM") return json({ bars: { QQQM: flat ? orbBars().map((b, i) => (i === 0 ? { ...b, c: b.o } : b)) : orbBars() } });
       return json({ bars: { QQQ: scriptedBars().map((b) => ({ t: new Date(b.ts).toISOString(), o: b.o, h: b.h, l: b.l, c: b.c })) } });
     }
-    if (u.pathname === "/v2/orders:by_client_order_id") return state.order ? json(state.order) : json({ message: "not found" }, 404);
+    if (u.pathname === "/v2/orders:by_client_order_id") {
+      const o = u.searchParams.get("client_order_id").startsWith("ss-orb-") ? state.orbOrder : state.order;
+      return o ? json(o) : json({ message: "not found" }, 404);
+    }
     if (u.pathname === "/v2/orders" && method === "POST") {
       const o = JSON.parse(init.body);
+      if (o.client_order_id.startsWith("ss-orb-")) {
+        state.orbOrder = { ...o, status: "accepted", legs: [{ id: "osl", type: "stop", status: "held", stop_price: String(o.stop_loss.stop_price) }] };
+        return json(state.orbOrder);
+      }
       state.order = { ...o, status: "accepted", legs: [{ id: "tp1", type: "limit", status: "new" }, { id: "sl1", type: "stop", status: "held" }] };
       return json(state.order);
     }
+    if (u.pathname === "/v2/positions/QQQM" && method === "GET") return state.orbPosition ? json(state.orbPosition) : json({ message: "no position" }, 404);
+    if (u.pathname === "/v2/positions/QQQM" && method === "DELETE") { state.orbPosition = null; return json({ id: "close" }); }
     if (u.pathname.startsWith("/v2/orders/") && method === "DELETE") return new Response(null, { status: 204 });
     if (u.pathname === "/v2/positions/QQQ" && method === "GET") return state.position ? json(state.position) : json({ message: "no position" }, 404);
     if (u.pathname === "/v2/positions/QQQ" && method === "DELETE") { state.position = null; return json({ id: "close" }); }
@@ -197,11 +232,86 @@ test("no-setup day and Friday weekly recap", async () => {
   kv.m.set("result:2025-03-05", JSON.stringify({ skip: "FOMC" }));
   kv.m.set("result:2025-03-06", JSON.stringify({ trade: true, dir: "SHORT", pnl: -49.6, R: -1.0, how: "stop" }));
   kv.m.set("result:2025-03-07", JSON.stringify({ trade: false }));
+  kv.m.set("result:orb:2025-03-04", JSON.stringify({ trade: true, dir: "SHORT", pnl: 30, R: 0.6, how: "close" }));
   const { pushes } = fakeAlpaca();
-  await tick({ ...ENV, STORE: kv }, Date.parse("2025-03-07T12:05:00-05:00"));    // Friday 12:05 ET
-  const recap = pushes.find((p) => p.title === "QQQ week recap");
+  await tickAll({ ...ENV, STORE: kv }, Date.parse("2025-03-07T16:05:00-05:00"));    // Friday 16:05 ET
+  const recap = pushes.find((p) => p.title === "Week recap");
   assert.ok(recap, "recap sent");
   assert.equal(recap.message,
-    "Trades 2 | Wins 1 | Losses 1\nP/L +$49.60 (+1.00R)\n\n" +
-    "Mon  LONG +$99.20 (+2.00R) target\nTue  -\nWed  FOMC\nThu  SHORT -$49.60 (-1.00R) stop\nFri  no setup");
+    "SWEEP & SHIFT (QQQ)\nTrades 2 | Wins 1 | Losses 1\nP/L +$49.60 (+1.00R)\n" +
+    "Mon  LONG +$99.20 (+2.00R) target\nTue  -\nWed  FOMC\nThu  SHORT -$49.60 (-1.00R) stop\nFri  no setup\n\n" +
+    "ORB (QQQM)\nTrades 1 | Wins 1 | Losses 0\nP/L +$30.00 (+0.60R)\n" +
+    "Mon  -\nTue  SHORT +$30.00 (+0.60R) close\nWed  -\nThu  -\nFri  -");
+});
+
+
+// ── ORB (QQQM) and dashboard
+test("ORB: green first candle places one long OTO order with an ATR stop", async () => {
+  const f = fakeAlpaca();
+  const log = await orbTick(ENV, utc("09:36"));
+  const posts = f.calls.filter((c) => c.method === "POST" && c.path === "/v2/orders");
+  assert.equal(posts.length, 1);
+  const o = JSON.parse(posts[0].body);
+  assert.equal(o.symbol, "QQQM"); assert.equal(o.side, "buy"); assert.equal(o.order_class, "oto");
+  assert.equal(o.client_order_id, "ss-orb-2025-03-04");
+  assert.equal(o.stop_loss.stop_price, 100);                       // last close 101 - 10% of ATR 10
+  assert.equal(o.qty, String(Math.min(Math.floor(500 / 1), Math.floor(400000 / 101), Math.floor(400000 * 0.9 / 101))));
+  assert.ok(f.pushes.some((p) => p.title === "QQQM ORB LONG entered (paper)"));
+  assert.match(log.thinking, /going long/);
+  await orbTick(ENV, utc("09:37"));                                // order exists -> nothing new
+  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/v2/orders").length, 1);
+});
+
+test("ORB: flat first candle means no trade", async () => {
+  const f = fakeAlpaca({ flat: true });
+  const log = await orbTick(ENV, utc("09:36"));
+  assert.equal(f.calls.filter((c) => c.method === "POST").length, 0);
+  assert.match(log.thinking, /closed flat/);
+});
+
+test("ORB: closes at 15:55 and reports, stop fill reported once", async () => {
+  const kv = fakeKV();
+  const order = { symbol: "QQQM", side: "buy", qty: "100", filled_qty: "100", filled_avg_price: "101", status: "filled",
+    legs: [{ id: "osl", type: "stop", status: "held", stop_price: "100" }] };
+  const f = fakeAlpaca({ orbOrder: order, orbPosition: { qty: "100", unrealized_pl: "150", current_price: "102.5" } });
+  await orbTick({ ...ENV, STORE: kv }, utc("15:55"));
+  assert.deepEqual(f.calls.filter((c) => c.method === "DELETE").map((c) => c.path), ["/v2/orders/osl", "/v2/positions/QQQM"]);
+  assert.ok(f.pushes.some((p) => p.title === "QQQM ORB closed at 15:55 | +$150.00"));
+  assert.equal(JSON.parse(kv.m.get("result:orb:2025-03-04")).R, 1.5);
+  assert.equal(JSON.parse(kv.m.get("log"))[0].strategy, "orb");
+
+  const kv2 = fakeKV();
+  const stopped = { ...order, legs: [{ id: "osl", type: "stop", status: "filled", stop_price: "100", filled_avg_price: "100" }] };
+  const g = fakeAlpaca({ orbOrder: stopped });
+  await orbTick({ ...ENV, STORE: kv2 }, utc("10:30"));
+  await orbTick({ ...ENV, STORE: kv2 }, utc("10:31"));
+  assert.equal(g.pushes.filter((p) => p.title.startsWith("QQQM ORB stopped")).length, 1);
+});
+
+test("dashboard state: account, bots thinking, read-only", async () => {
+  const f = fakeAlpaca({ position: { qty: "10", avg_entry_price: "100", current_price: "101", market_value: "1010", unrealized_pl: "10", unrealized_plpc: "0.01", unrealized_intraday_pl: "10" } });
+  const st = await dashboardState({ ...ENV, STORE: fakeKV() }, utc("10:31"));
+  assert.equal(st.setup, true);
+  assert.equal(st.account.equity, 100000);
+  assert.equal(st.positions[0].symbol, "QQQ");
+  assert.equal(st.history.month.length, 3);
+  assert.ok(st.bots.v1.thinking && st.bots.orb.thinking);
+  assert.equal(f.calls.filter((c) => c.method !== "GET").length, 0, "dashboard never trades");
+  assert.equal(f.pushes.length, 0, "dashboard never pushes");
+});
+
+test("dashboard page is served only with the token", async () => {
+  const ok = await worker.fetch(new Request("https://bot.example/?token=tok"), { STATUS_TOKEN: "tok" });
+  assert.match(await ok.text(), /<title>Trading HQ<\/title>/);
+  const no = await worker.fetch(new Request("https://bot.example/"), { STATUS_TOKEN: "tok" });
+  assert.equal(await no.text(), "Sweep & Shift bot: ok\n");
+});
+
+test("thinking text follows the engine state", () => {
+  const v1 = new Session(V1, 50000);                 // v1 waits up to BOS+4 bars, so the gap is only just marked
+  for (const b of scriptedBars("10:21")) v1.onBar(b);
+  assert.match(explainV1(v1, V1, { min: 10 * 60 + 21 }), /^Gap marked at 103\.00-104\.00/);
+  const spec = new Session(SPEC, 50000);             // spec marked it at 10:10 and price is now inside
+  for (const b of scriptedBars("10:21")) spec.onBar(b);
+  assert.match(explainV1(spec, SPEC, { min: 10 * 60 + 21 }), /^Price is inside the gap/);
 });
