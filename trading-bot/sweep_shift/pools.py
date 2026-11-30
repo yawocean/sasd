@@ -1,9 +1,10 @@
 """TJR-style liquidity-pool model (mechanical reconstruction, see README).
 
 Pools: previous day RTH high/low, Asia (prev 20:00-24:00 ET), London (02:00-05:00),
-NY AM (09:30-12:00), each usable only after it has formed and only until price first
-trades through it. A sweep = first trade through an untaken pool with a close back
-inside (a close beyond = breakout: pool consumed, no setup). Then the usual
+NY AM (09:30-12:00), each usable only after it has formed. A sweep = a wick through a
+pool with a close back inside; the pool then counts as "taken" (no longer a target) but
+can be swept again, deeper, which restarts the setup (as in Sweep & Shift). A close
+beyond the pool breaks it for good (no more setups from it). Then the usual
 BOS + displacement -> FVG -> entry, stop beyond the sweep wick, target = nearest
 untaken pool on the other side that gives >= min_rr, else a fixed-R fallback.
 """
@@ -23,7 +24,8 @@ class Pool:
     side: int          # +1 = buy-side liquidity (a high), -1 = sell-side (a low)
     name: str
     active_from: time  # pool exists only from this time on (same day)
-    taken: bool = False
+    taken: bool = False   # traded through at least once: no longer a target
+    broken: bool = False  # a bar closed beyond it: no more sweeps from it
 
 
 def _hl(bars: list[Bar], start: time, end: time):
@@ -61,7 +63,7 @@ class PoolSession(Session):
 
     def _active(self, bar: Bar):
         t = bar.ts.time()
-        return [p for p in self.pools if not p.taken and p.active_from <= t]
+        return [p for p in self.pools if not p.broken and p.active_from <= t]
 
     def _sweep_dir(self, bar: Bar) -> int:
         m = self.p.min_sweep_ticks * self._tick
@@ -99,10 +101,12 @@ class PoolSession(Session):
     def on_bar(self, bar: Bar) -> None:
         super().on_bar(bar)
         t = bar.ts.time()
-        for p in self.pools:                         # first trade-through consumes a pool
-            if not p.taken and p.active_from <= t:
+        for p in self.pools:
+            if p.active_from <= t:
                 if (p.side == 1 and bar.high > p.price) or (p.side == -1 and bar.low < p.price):
                     p.taken = True
+                if (p.side == 1 and bar.close > p.price) or (p.side == -1 and bar.close < p.price):
+                    p.broken = True
 
 
 # trading windows (levels come from the pools, so there is no premarket range)

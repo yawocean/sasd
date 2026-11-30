@@ -76,3 +76,11 @@ def test_pools_only_after_they_form():
     assert {"NYAMH", "NYAML"} <= pm
     ldn = {p.name for p in build_pools(day, prev_day(), tjr_sessions(Params())[0].window_start)}
     assert ldn == {"PDH", "PDL"}                                  # London range forms after 05:00
+
+
+def test_deeper_resweep_of_same_pool_restarts_setup():
+    over = {"09:55": (101, 103, 98.5, 102.5)}        # wicks below the first sweep, closes back above PDL
+    s = run(scripted_day(overrides=over), prev_day(), am_params())
+    rec = s.records[-1]
+    assert rec["level"] == "PDL" and rec["sweep_extreme"] == 98.5
+    assert rec["exit_reason"] == "target"
