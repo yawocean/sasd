@@ -128,6 +128,28 @@ Run it with `--preset v1`.
 **Caveat:** 23 trades is far too few to call this an edge. The ± is one standard error, and the
 data is a CFD stand-in. Paper trade it; don't fund it.
 
+## Other strategies tested (same data, same fair split)
+
+**TJR-style liquidity pools** (`pools.py`, reconstructed from public descriptions): previous-day,
+Asia, London and NY AM highs/lows as pools; London, NY AM and NY PM windows.
+- At most about 1 trade a month.
+- On 1-minute bars, 15 of 16 variants lost money after costs.
+- The best 5-minute variant made +0.56R/trade on 14 in-sample trades, then went 0/2 out-of-sample.
+- Not adopted. The SMT filter (NQ vs ES) is untested, since there is no ES data.
+
+**Opening Range Breakout** (`orb.py`, after Zarattini & Aziz 2023): trades almost every day.
+
+| | trades | win | expectancy (net) | max DD |
+|---|---|---|---|---|
+| paper rules (5m OR, stop other side, hold to close), in-sample | 265 | 29% | +0.22R | 17R |
+| paper rules, out-of-sample (Apr–Nov 2026) | 107 | 24% | −0.03R | 22R |
+| best of 12 variants (5m OR, 10% ATR stop), in-sample | 260 | 21% | +0.32R | 25R |
+| same, out-of-sample | 133 | 20% | +0.09R ± 0.23 | 41R |
+
+All 12 variants were positive in-sample, during a strongly trending period, and about flat
+afterwards. This matches independent replications: gross returns reproduce, but net returns are
+about zero.
+
 ## TradingView version
 
 `tradingview/sweep_shift.pine` is a Pine Script v6 port of the same rules.
