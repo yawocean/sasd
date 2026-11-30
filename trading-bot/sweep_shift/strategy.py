@@ -37,7 +37,7 @@ LOG_FIELDS = [
     "structure_level", "fvg_top", "fvg_bottom", "fib_point_0", "fib_point_1",
     "pullback_depth_pct", "ifvg_confluence", "entry_mode", "entry_time", "entry",
     "stop", "target", "contracts", "planned_R", "result_R", "pnl", "exit_time",
-    "exit_reason", "skip_reason",
+    "exit_reason", "skip_reason", "level",
 ]
 
 
@@ -363,9 +363,11 @@ class Session:
         self.state = WAIT_PULLBACK
         if self.p.entry_mode == "B":
             self.limit_price = self._fib(self.p.entry_fib)
+        elif self.p.entry_mode == "C":
+            self.limit_price = (fvg.top + fvg.bottom) / 2      # consequent encroachment (FVG 50%)
 
     def _wait_pullback(self, i: int, bar: Bar) -> None:
-        if self.p.entry_mode == "B":
+        if self.p.entry_mode in ("B", "C"):
             self._wait_limit(i, bar)
             return
         self._update_leg(i, bar)
@@ -426,9 +428,17 @@ class Session:
             self._end_setup("point_1_broken", DONE)
             return
         self._update_leg(i, bar)
-        self.limit_price = self._fib(self.p.entry_fib)
+        if self.p.entry_mode == "B":
+            self.limit_price = self._fib(self.p.entry_fib)
 
     # ------------------------------------------------------------------- trade
+    def _pick_target(self, planned: float, risk: float) -> float | None:
+        """Spec: opposite premarket level. Variant: fixed R multiple."""
+        d = self.dir
+        if self.p.target_r is not None:
+            return planned + d * self.p.target_r * risk
+        return self.psh if d == LONG else self.psl
+
     def _try_enter(self, planned: float, when: datetime) -> bool:
         p, d = self.p, self.dir
         eq = self._fib(0.5)
@@ -436,10 +446,9 @@ class Session:
             return self._skip("not_in_discount" if d == LONG else "not_in_premium")
         stop = self.p1 - d * p.stop_buffer
         risk = abs(planned - stop)
-        if p.target_r is not None:                # variant: fixed-R target instead of opposite level
-            target = planned + d * p.target_r * risk
-        else:
-            target = self.psh if d == LONG else self.psl
+        target = self._pick_target(planned, risk)
+        if target is None:
+            return self._skip("no_target")
         reward = d * (target - planned)
         if risk <= 0 or reward + 1e-9 < p.min_rr * risk:
             return self._skip("rr_below_min")

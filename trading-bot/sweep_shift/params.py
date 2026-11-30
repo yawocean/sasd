@@ -83,8 +83,8 @@ class Params:
     def validate(self) -> None:
         if self.instrument not in INSTRUMENTS:
             raise ValueError(f"unknown instrument {self.instrument!r}; use one of {sorted(INSTRUMENTS)}")
-        if self.entry_mode not in ("A", "B"):
-            raise ValueError("entry_mode must be 'A' or 'B'")
+        if self.entry_mode not in ("A", "B", "C"):
+            raise ValueError("entry_mode must be 'A' (push-out), 'B' (OTE limit) or 'C' (FVG 50% limit)")
         if not 0.5 < self.entry_fib < 1.0:
             raise ValueError("entry_fib must be between 0.5 and 1.0 (discount/premium side of EQ)")
         if self.risk_pct <= 0 or self.risk_pct > 5:

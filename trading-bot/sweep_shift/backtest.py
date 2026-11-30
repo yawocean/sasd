@@ -44,7 +44,8 @@ def _has_gap(day_bars: list[Bar], p: Params) -> bool:
 def run_backtest(bars_by_day: dict[date, list[Bar]], params: Params,
                  news: list[NewsEvent] | None = None,
                  days: list[date] | None = None,
-                 sessions: list[Params] | None = None) -> BacktestResult:
+                 sessions: list[Params] | None = None,
+                 session_factory=None) -> BacktestResult:
     """Run one Session per configured session per day (default: just `params`).
 
     Day-level rules (news skip, weekly pause, daily loss stop, equity) come from `params`.
@@ -58,8 +59,11 @@ def run_backtest(bars_by_day: dict[date, list[Bar]], params: Params,
     equity = params.starting_equity
     week_r: dict[tuple[int, int], float] = {}
 
+    all_days = sorted(bars_by_day)
+    prev_of = {d: (all_days[k - 1] if k else None) for k, d in enumerate(all_days)}
     for day in sorted(days if days is not None else bars_by_day):
         dbars = bars_by_day.get(day, [])
+        prev_bars = bars_by_day.get(prev_of.get(day), []) if prev_of.get(day) else []
         if not any(sp.premarket_start <= b.ts.time() < sp.hard_flat for sp in sessions for b in dbars):
             continue                                  # not a session day (weekend, holiday)
         res.days_tested.append(day)
@@ -83,7 +87,8 @@ def run_backtest(bars_by_day: dict[date, list[Bar]], params: Params,
             if _has_gap(dbars, sp):
                 res.skipped_days.append((day, "data_gap"))
                 continue
-            sess = Session(sp, equity, blackouts)
+            sess = (session_factory(sp, equity, blackouts, day, dbars, prev_bars) if session_factory
+                    else Session(sp, equity, blackouts))
             for b in dbars:
                 sess.on_bar(b)
                 if sess.done:
