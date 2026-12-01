@@ -163,6 +163,19 @@ input[type=file]{padding:10px;font-size:14px}
  .stats b{font-size:24px}.stats div{padding:16px}
  .opts{grid-template-columns:1fr}.hero{padding-top:64px}.hero p{font-size:18px}
 }
+
+/* texture: dot grid + film grain + color glow */
+:root{--dot:rgba(0,0,0,.13);--grain:.09}
+@media (prefers-color-scheme:dark){:root{--dot:rgba(255,255,255,.12);--grain:.12}}
+body{background:radial-gradient(60% 50% at 15% 0%,color-mix(in srgb,#0071e3 14%,transparent),transparent 70%),radial-gradient(50% 45% at 90% 15%,color-mix(in srgb,#7d5cff 13%,transparent),transparent 70%),radial-gradient(var(--dot) 1px,transparent 1.3px) 0 0/22px 22px,var(--bg);background-attachment:fixed}
+body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:100;opacity:var(--grain);mix-blend-mode:multiply;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1.4 -.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+@media (prefers-color-scheme:dark){body::after{mix-blend-mode:screen;filter:invert(1)}}
+section:nth-of-type(even){background:color-mix(in srgb,var(--soft) 55%,transparent);backdrop-filter:blur(2px)}
+.card,.tcard,.form,.tblwrap,#faqs,.stats div{background:color-mix(in srgb,var(--panel) 82%,transparent);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid var(--hair)}
+.hero{position:relative}
+.hero::before{content:'';position:absolute;left:50%;top:40px;width:min(720px,90vw);aspect-ratio:1;transform:translateX(-50%);background:radial-gradient(circle,color-mix(in srgb,#0071e3 16%,transparent),transparent 62%);filter:blur(30px);z-index:-1;animation:float 12s ease-in-out infinite alternate}
+@keyframes float{to{transform:translate(-46%,30px) scale(1.08)}}
+footer{background:color-mix(in srgb,var(--soft) 70%,transparent)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
