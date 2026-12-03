@@ -160,6 +160,14 @@ td.n, th.n { text-align: right; }
 .tag.long { color: var(--good); border-color: color-mix(in srgb, var(--good) 35%, var(--line)); }
 .tag.short { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
 .tag.bot { color: var(--cyan); }
+.trade { margin: 0 12px 12px; border: 1px solid var(--line-2); background: var(--bg); padding: 10px 12px; }
+.trade .k { color: var(--dim); font-size: var(--step--1); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 6px; display: flex; gap: 8px; align-items: center; }
+.trade .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 12px; }
+.trade .grid div span { display: block; color: var(--dim); font-size: var(--step--1); letter-spacing: 0.06em; text-transform: uppercase; }
+.trade .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+button.btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+button.btn.danger:hover, button.btn.danger.arm { background: color-mix(in srgb, var(--bad) 14%, transparent); border-color: var(--bad); color: var(--fg); }
+button.btn:disabled { opacity: 0.5; cursor: wait; }
 .foot { color: var(--faint); font-size: var(--step--1); letter-spacing: 0.06em; text-align: center; padding-top: 6px; }
 .err { border: 1px solid var(--bad); color: var(--bad); padding: 10px 12px; }
 
@@ -383,6 +391,18 @@ td.n, th.n { text-align: right; }
     if (b.plan) return ["armed", "warn pulse"];
     return ["standby", "cyan"];
   }
+  function tradeBox(kind, tr) {
+    if (!tr) return `<div class="trade"><div class="k">Current trade</div><div style="color:var(--dim)">No trade today.</div></div>`;
+    const t = tr.entered ? et(Date.parse(tr.entered), { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }) + " ET" : "--";
+    const st = tr.open ? `<span class="chip good pulse">open</span>` : `<span class="chip">${esc(tr.status === "filled" ? "closed" : tr.status)}</span>`;
+    return `<div class="trade"><div class="k">Current trade ${st}</div><div class="grid">` +
+      `<div><span>Entered</span>${esc(t)}</div><div><span>Side</span><span class="tag ${tr.side === "LONG" ? "long" : "short"}" style="display:inline-block">${esc(tr.side)}</span> ${esc(tr.qty)} ${esc(tr.symbol)}</div>` +
+      `<div><span>Entry</span>${num(tr.entry)}</div>` +
+      `<div><span>Take profit</span><span class="up" style="display:inline;text-transform:none;font-size:inherit;letter-spacing:0">${tr.tp == null ? "close at time" : num(tr.tp)}</span></div>` +
+      `<div><span>Stop loss</span><span class="down" style="display:inline;text-transform:none;font-size:inherit;letter-spacing:0">${num(tr.sl)}</span></div>` +
+      `<div><span>Open P/L</span><span class="${cls(tr.pl)}" style="display:inline;text-transform:none;font-size:inherit;letter-spacing:0">${tr.open ? usd(tr.pl, true) : "--"}</span></div></div>` +
+      (tr.open ? `<div class="row"><button class="btn danger" type="button" data-close="${kind}">Close trade</button><span class="meta" id="close-msg-${kind}"></span></div>` : "") + `</div>`;
+  }
   function botCard(kind, b) {
     const [label, tone] = botStatus(b, kind);
     const isV1 = kind === "v1";
@@ -393,7 +413,7 @@ td.n, th.n { text-align: right; }
         ["Plan", pl ? `${pl.dir} ${pl.qty} tgt ${num(pl.target)} stop ${num(pl.stop)}` : "--"], ["Order", b && b.order ? b.order : "none today"]];
       return `<article class="bot"><div class="bot-h"><h3>Gap Fill</h3><span class="tk">GAP // ONEQ</span><span class="chip ${tone}">${esc(label)}</span></div>` +
         `<p class="think">${esc((b && (b.thinking || b.error || b.idle)) || "No data yet.")}</p>` +
-        `<dl class="props">${props.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></article>`;
+        `<dl class="props">${props.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${tradeBox(kind, b && b.trade)}</article>`;
     }
     const props = isV1 ? [
       ["Symbol", "QQQ"], ["Setup", "premarket sweep, break of structure, FVG"], ["Window", "09:30-11:15 ET, flat 12:00"],
@@ -413,7 +433,7 @@ td.n, th.n { text-align: right; }
     return `<article class="bot"><div class="bot-h"><h3>${isV1 ? "Sweep &amp; Shift" : "Opening Range Breakout"}</h3><span class="tk">${isV1 ? "V1 // QQQ" : "ORB // QQQM"}</span>` +
       `<span class="chip ${tone}">${esc(label)}</span></div>` +
       `<p class="think">${esc((b && (b.thinking || b.error || b.idle)) || "No data yet.")}</p>` +
-      `<dl class="props">${props.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${tl}</article>`;
+      `<dl class="props">${props.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${tradeBox(kind, b && b.trade)}${tl}</article>`;
   }
 
   // ── tables
@@ -505,6 +525,24 @@ td.n, th.n { text-align: right; }
     drawChart();
   }));
   $("refresh").addEventListener("click", load);
+  // two-tap close: first tap arms for 5s, second tap sends
+  $("board").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-close]");
+    if (!btn) return;
+    const kind = btn.dataset.close, msg = $("close-msg-" + kind);
+    if (!btn.classList.contains("arm")) {
+      btn.classList.add("arm"); btn.textContent = "Tap again to close at market";
+      setTimeout(() => { if (btn.isConnected && btn.classList.contains("arm")) { btn.classList.remove("arm"); btn.textContent = "Close trade"; } }, 5000);
+      return;
+    }
+    btn.disabled = true; btn.textContent = "Closing...";
+    try {
+      const r = await fetch(`/api/close?token=${encodeURIComponent(TOKEN)}&bot=${encodeURIComponent(kind)}`, { method: "POST" });
+      const j = await r.json();
+      if (msg) msg.textContent = j.ok ? (j.pnl != null ? `Closed. Result ${usd(j.pnl, true)}` : (j.note || "Done")) : `Failed: ${j.error}`;
+    } catch (e) { if (msg) msg.textContent = "Failed: " + (e.message || e); }
+    setTimeout(load, 1500);
+  });
   const links = [...document.querySelectorAll("nav.rail a")];
   addEventListener("scroll", () => {
     let cur = links[0];

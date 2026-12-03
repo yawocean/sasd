@@ -350,3 +350,32 @@ test("GAP: small gap means no trade", async () => {
   assert.equal(f.calls.filter((c) => c.method === "POST").length, 0);
   assert.match(log.thinking, /under 0\.2%/);
 });
+
+// ── manual close from the dashboard
+import { closeBotTrade } from "./worker.js";
+test("close button: cancels the bot's legs, closes its position, logs and pushes", async () => {
+  const kv = fakeKV();
+  const order = { id: "p1", symbol: "QQQM", side: "buy", qty: "100", filled_qty: "100", filled_avg_price: "101", status: "filled",
+    legs: [{ id: "osl", type: "stop", status: "held", stop_price: "100" }] };
+  const f = fakeAlpaca({ orbOrder: order, orbPosition: { qty: "100", unrealized_pl: "50", current_price: "101.5" } });
+  const out = await closeBotTrade({ ...ENV, STORE: kv }, "orb", utc("11:00"));
+  assert.equal(out.ok, true); assert.equal(out.pnl, 50);
+  assert.deepEqual(f.calls.filter((c) => c.method === "DELETE").map((c) => c.path), ["/v2/orders/osl", "/v2/positions/QQQM"]);
+  assert.equal(JSON.parse(kv.m.get("result:orb:2025-03-04")).how, "manual close");
+  assert.ok(f.pushes.some((p) => p.title.startsWith("QQQM ORB closed by you")));
+});
+test("close API needs the token and POST", async () => {
+  const get = await worker.fetch(new Request("https://bot.example/api/close?token=tok&bot=orb"), { STATUS_TOKEN: "tok" });
+  assert.equal(get.status, 405);
+  const no = await worker.fetch(new Request("https://bot.example/api/close?bot=orb", { method: "POST" }), { STATUS_TOKEN: "tok" });
+  assert.equal(await no.text(), "Sweep & Shift bot: ok\n");
+});
+test("dashboard shows each bot's trade with TP and SL", async () => {
+  const order = { id: "p1", symbol: "QQQ", side: "buy", qty: "10", filled_qty: "10", filled_avg_price: "105", status: "filled",
+    filled_at: "2025-03-04T15:30:05Z", legs: [{ id: "tp1", type: "limit", status: "new", limit_price: "117.1" }, { id: "sl1", type: "stop", status: "held", stop_price: "98.95" }] };
+  fakeAlpaca({ order, position: { qty: "10", unrealized_pl: "12", current_price: "106.2" } });
+  const st = await dashboardState({ ...ENV, STORE: fakeKV() }, utc("10:40"));
+  const tr = st.bots.v1.trade;
+  assert.equal(tr.entry, 105); assert.equal(tr.tp, 117.1); assert.equal(tr.sl, 98.95); assert.equal(tr.open, true);
+  assert.equal(tr.entered, "2025-03-04T15:30:05Z");
+});

@@ -496,7 +496,8 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
   }
 
   // ── time exit: after hard flat, close our position and cancel its bracket legs
-  if (now.min >= P.hardFlat && now.min <= P.hardFlat + 10 && existing && !dryRun) {
+  const savedV1 = env.STORE && !dryRun ? await env.STORE.get(`result:${now.day}`, "json") : null;
+  if (now.min >= P.hardFlat && now.min <= P.hardFlat + 10 && existing && !dryRun && !savedV1) {
     const pos = await alpaca(env, PAPER, `/v2/positions/${symbol}`);
     if (pos.ok && Number(pos.data.qty) !== 0) {
       for (const leg of existing.legs || []) {
@@ -818,6 +819,54 @@ export async function tickAll(env, nowMs = Date.now(), dryRun = false) {
   return out;
 }
 
+// ════════════════════════════ per-bot trade info + manual close
+export const BOTS = {
+  v1: { name: "Sweep & Shift", symbol: (env) => env.SYMBOL || "QQQ", id: (d) => `ss-v1-${d}`, strategy: "v1" },
+  orb: { name: "ORB", symbol: (env) => env.ORB_SYMBOL || ORB.symbol, id: (d) => `ss-orb-${d}`, strategy: "orb" },
+  gap: { name: "Gap fill", symbol: (env) => env.GAP_SYMBOL || GAP.symbol, id: (d) => `ss-gap-${d}`, strategy: "gap" },
+};
+const OPEN_LEG = ["new", "accepted", "held", "pending_new", "partially_filled"];
+
+async function botTrade(env, key, day) {
+  const b = BOTS[key], S = b.symbol(env);
+  const r = await alpaca(env, PAPER, `/v2/orders:by_client_order_id?client_order_id=${b.id(day)}&nested=true`);
+  if (!r.ok) return null;
+  const o = r.data;
+  const pos = await alpaca(env, PAPER, `/v2/positions/${S}`);
+  const tp = (o.legs || []).find((l) => l.type === "limit"), sl = (o.legs || []).find((l) => l.type === "stop");
+  const qty = pos.ok ? Number(pos.data.qty) : 0;
+  return {
+    symbol: S, side: o.side === "buy" ? "LONG" : "SHORT", qty: Number(o.filled_qty || o.qty), status: o.status,
+    entered: o.filled_at || o.submitted_at, entry: o.filled_avg_price ? Number(o.filled_avg_price) : null,
+    tp: tp ? Number(tp.limit_price) : null, sl: sl ? Number(sl.stop_price) : null,
+    open: qty !== 0, pl: pos.ok ? Number(pos.data.unrealized_pl) : null, price: pos.ok ? Number(pos.data.current_price) : null,
+  };
+}
+
+export async function closeBotTrade(env, key, nowMs = Date.now()) {
+  const b = BOTS[key];
+  if (!b) return { ok: false, error: "unknown bot" };
+  const keys = await getKeys(env);
+  if (!keys) return { ok: false, error: "no Alpaca keys" };
+  env = { ...env, __keys: keys };
+  const day = etParts(nowMs).day, S = b.symbol(env);
+  const r = await alpaca(env, PAPER, `/v2/orders:by_client_order_id?client_order_id=${b.id(day)}&nested=true`);
+  if (!r.ok) return { ok: false, error: `${b.name} has no trade today` };
+  const o = r.data;
+  if (OPEN_LEG.includes(o.status)) await alpaca(env, PAPER, `/v2/orders/${o.id}`, { method: "DELETE" });   // entry not filled yet
+  for (const leg of o.legs || []) if (OPEN_LEG.includes(leg.status)) await alpaca(env, PAPER, `/v2/orders/${leg.id}`, { method: "DELETE" });
+  const pos = await alpaca(env, PAPER, `/v2/positions/${S}`);
+  if (!pos.ok || Number(pos.data.qty) === 0) return { ok: true, note: "no open position; pending orders canceled" };
+  const closed = await alpaca(env, PAPER, `/v2/positions/${S}`, { method: "DELETE" });
+  if (!closed.ok) return { ok: false, error: `close failed ${closed.status}` };
+  const res = { ...tradeResult(o, Number(pos.data.current_price), Number(pos.data.unrealized_pl)), how: "manual close" };
+  await saveResult(env, day, res, b.strategy);
+  await push(env, `${S} ${b.name} closed by you | ${money(res.pnl)}`,
+    `${res.dir} ${res.qty} sh\nIn  ${res.entry.toFixed(2)}  ->  Out ~${res.exit.toFixed(2)}\nResult ${money(res.pnl)}${res.R != null ? ` (${rr(res.R)})` : ""}\nReason: closed from dashboard`,
+    "default", ["hand"]);
+  return { ok: true, pnl: res.pnl };
+}
+
 // ════════════════════════════ dashboard data
 export async function dashboardState(env, nowMs = Date.now()) {
   const keys = await getKeys(env);
@@ -832,6 +881,10 @@ export async function dashboardState(env, nowMs = Date.now()) {
     q("/v2/account/portfolio/history?period=1M&timeframe=1D"),
   ]);
   const bots = await tickAll(env, nowMs, true);
+  const day = etParts(nowMs).day;
+  for (const k of Object.keys(BOTS)) {
+    if (bots[k]) bots[k].trade = await botTrade(e, k, day).catch(() => null);
+  }
   const botOf = (o) => (String(o.client_order_id || "").startsWith("ss-v1-") ? "Sweep & Shift" : String(o.client_order_id || "").startsWith("ss-orb-") ? "ORB" : String(o.client_order_id || "").startsWith("ss-gap-") ? "Gap fill" : "manual");
   const slimOrder = (o) => ({
     bot: botOf(o), symbol: o.symbol, side: o.side, qty: o.qty, filled_qty: o.filled_qty, type: o.type, status: o.status,
@@ -880,6 +933,11 @@ export default {
     if (url.pathname === "/setup") return setupPage(req, env, url);
     if (url.pathname === "/") {
       return new Response(DASHBOARD_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    }
+    if (url.pathname === "/api/close") {
+      if (req.method !== "POST") return new Response("use POST", { status: 405 });
+      const out = await closeBotTrade(env, url.searchParams.get("bot"), Date.now());
+      return new Response(JSON.stringify(out), { status: out.ok ? 200 : 400, headers: { "content-type": "application/json" } });
     }
     if (url.pathname === "/api/state") {
       try {
