@@ -91,7 +91,7 @@ export class Session {
   }
   structureLevel(sweepIdx, d) {
     const n = this.p.swingN;
-    for (let i = sweepIdx - n; i >= n; i--) if (this.isSwing(i, d)) return d === LONG ? this.bars[i].h : this.bars[i].l;
+    for (let i = sweepIdx - n; i >= n; i--) if (this.isSwing(i, d)) { this.structIdx = i; return d === LONG ? this.bars[i].h : this.bars[i].l; }
     return null;
   }
   isDisplacement(i) {
@@ -128,12 +128,26 @@ export class Session {
     }
     return best;
   }
+  // every gap in the same scan range findFvg uses (for the dashboard chart; does not change decisions)
+  listFvgs(sweepIdx, bosIdx, d) {
+    const B = this.bars, out = [];
+    const lastC = Math.min(bosIdx + this.p.fvgConfirmBars, B.length - 1);
+    const minSize = this.p.minFvgTicks * this.p.tick - 1e-9;
+    for (let a = sweepIdx; a < lastC - 1; a++) {
+      const c = a + 2;
+      const bottom = d === LONG ? B[a].h : B[c].h;
+      const top = d === LONG ? B[c].l : B[a].l;
+      if (top - bottom >= minSize && top > bottom) out.push({ top, bottom, mid: a + 1 });
+    }
+    return out;
+  }
 
   // records
   endSetup(reason, state) {
     if (this.rec) {
       if (reason) this.rec.skip = reason;
       this.rec.p0 = this.p0; this.rec.p1 = this.p1;
+      if (this.bars.length) this.rec.endTs = this.bars[this.bars.length - 1].ts;
       this.records.push(this.rec); this.rec = null;
     }
     this.state = state;
@@ -160,10 +174,11 @@ export class Session {
     if (this.rec) this.endSetup("superseded_by_new_sweep", WATCH);
     this.dir = d; this.sweepIdx = i; this.bosIdx = -1; this.markIdx = -1;
     this.p1 = d === LONG ? b.l : b.h; this.fvg = null; this.pbExt = null; this.limit = null;
-    this.rec = { dir: d, sweepTs: b.ts, sweepExtreme: this.p1, psh: this.psh, psl: this.psl };
+    this.rec = { dir: d, sweepTs: b.ts, sweepIdx: i, sweepExtreme: this.p1, psh: this.psh, psl: this.psl };
+    this.structIdx = -1;
     this.structure = this.structureLevel(i, d);
     if (this.structure === null) { this.endSetup("no_structure_level", WATCH); return; }
-    this.rec.structure = this.structure;
+    this.rec.structure = this.structure; this.rec.structTs = this.bars[this.structIdx].ts;
     this.state = WAIT_BOS;
   }
   waitBos(i, b) {
@@ -174,7 +189,7 @@ export class Session {
     if (i - this.sweepIdx > this.p.bosTimeout) { this.endSetup("bos_timeout", WATCH); return; }
     const past = this.dir === LONG ? b.c > this.structure : b.c < this.structure;
     if (past && this.isDisplacement(i)) {
-      this.bosIdx = i; this.rec.bosTs = b.ts;
+      this.bosIdx = i; this.rec.bosTs = b.ts; this.rec.bosIdx = i;
       const leg = this.bars.slice(this.sweepIdx, i + 1);
       this.p0 = this.dir === LONG ? Math.max(...leg.map((x) => x.h)) : Math.min(...leg.map((x) => x.l));
       let last = -1;
@@ -253,7 +268,7 @@ export class Session {
       dir: d, entryBar: b, entryAtClose: atClose, planned, fill, stop, target, qty,
       riskDollars: qty * risk * p.pointValue, pnl: -p.commission * qty, reasons: [], open: true,
     };
-    Object.assign(this.rec, { entry: planned, stop, target, qty, plannedR: reward / risk });
+    Object.assign(this.rec, { entry: planned, stop, target, qty, plannedR: reward / risk, entryTs: b.ts });
     this.state = IN_TRADE;
     return true;
   }
@@ -275,7 +290,7 @@ export class Session {
     const adj = px - d * this.slip;
     tr.pnl += (adj - tr.fill) * d * p.pointValue * tr.qty - p.commission * tr.qty;
     tr.reasons.push(reason); tr.open = false; tr.exitBar = b; tr.R = tr.pnl / tr.riskDollars;
-    Object.assign(this.rec, { exitReason: reason, R: tr.R });
+    Object.assign(this.rec, { exitReason: reason, R: tr.R, exitTs: b.ts, exitPx: px });
     this.endSetup(null, DONE);
   }
   flatten(b) {
@@ -456,6 +471,7 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
   const existing = await getBotOrder(env, now.day);
   log.order = existing ? existing.status : null;
   log.thinking = explainV1(s, P, now);
+  log.chart = v1Chart(s, P, bars);
   log.timeline = [...s.records, ...(s.rec ? [{ ...s.rec, open: true }] : [])].map((r) => ({
     time: hhmm(etParts(r.sweepTs).min), dir: r.dir === LONG ? "LONG" : "SHORT", swept: r.sweepExtreme,
     structure: r.structure ?? null, fvg: r.fvgTop != null ? [r.fvgBottom, r.fvgTop] : null,
@@ -572,6 +588,64 @@ export function explainV1(s, P, now) {
       return last ? `Done for today. Last setup ended: ${SKIP_TEXT[last.skip] || last.skip}.` : "Done for today. No sweep in the window.";
     }
   }
+}
+
+// ════════════════════════════ chart data for the dashboard: candles + everything the engine drew
+const FIB_SHOW = [0, 0.5, 0.705, 1];
+export function v1Chart(s, P, allBars) {
+  const bm = P.barMinutes;
+  const B = allBars.filter((b) => b.t >= P.pmStart);
+  const tOf = (ts) => { const b = allBars.find((x) => x.ts === ts); return b ? b.t : null; };
+  const lastT = B.length ? B[B.length - 1].t + bm : P.pmStart;
+  const c = {
+    bars: B.map((b) => [b.t, b.o, b.h, b.l, b.c]), barMin: bm, xStart: P.pmStart, xEnd: Math.max(lastT, P.hardFlat), now: lastT,
+    spans: [{ from: P.pmStart, to: P.pmEnd, label: "premarket range" }, { from: P.winStart, to: P.winEnd, label: "entry window" }],
+    lines: [], zones: [], marks: [],
+  };
+  if (s.psh != null) {
+    c.lines.push({ y: s.psh, from: P.pmStart, to: c.xEnd, kind: "level", label: "Premarket high" });
+    c.lines.push({ y: s.psl, from: P.pmStart, to: c.xEnd, kind: "level", label: "Premarket low" });
+  }
+  const recs = [...s.records, ...(s.rec ? [{ ...s.rec, p0: s.p0, p1: s.p1, live: true }] : [])];
+  recs.forEach((r, n) => {
+    const tag = recs.length > 1 ? `#${n + 1} ` : "";
+    const long = r.dir === LONG, st = tOf(r.sweepTs);
+    const end = r.exitTs ? tOf(r.exitTs) + bm : r.endTs && !r.live ? tOf(r.endTs) + bm : lastT;
+    const EXIT = { stop: "stop hit", target: "target hit", hard_flat: `closed at ${hhmm(P.hardFlat)}`, end_of_data: "day ended" };
+    const outcome = r.live ? "active" : r.exitReason ? `${EXIT[r.exitReason] || r.exitReason} ${rr(r.R)}` : (SKIP_TEXT[r.skip] || r.skip || "");
+    c.marks.push({ t: st, y: r.sweepExtreme, kind: long ? "sweep-up" : "sweep-down", label: `${tag}Sweep ${long ? "low" : "high"} (${long ? "long" : "short"} idea)`, note: outcome });
+    if (r.structure != null) {
+      c.lines.push({ y: r.structure, from: r.structTs ? tOf(r.structTs) : st, to: r.bosTs ? tOf(r.bosTs) + bm : end, kind: "structure", label: `${tag}Structure to break` });
+    }
+    if (r.bosTs) {
+      const bt = tOf(r.bosTs);
+      const bb = allBars.find((x) => x.ts === r.bosTs);
+      c.marks.push({ t: bt, y: bb ? bb.c : r.structure, kind: "bos", label: `${tag}Break of structure` });
+      if (r.sweepIdx != null && r.bosIdx != null && r.bosIdx < s.bars.length) {
+        for (const g of s.listFvgs(r.sweepIdx, r.bosIdx, r.dir)) {
+          const chosen = r.fvgTop != null && g.top === r.fvgTop && g.bottom === r.fvgBottom;
+          const deciding = r.live && r.fvgTop == null;
+          c.zones.push({ top: g.top, bottom: g.bottom, from: s.bars[g.mid].t, to: end, kind: chosen ? "fvg" : "fvg-cand",
+            label: chosen ? `${tag}FVG (the one it uses)` : `${tag}FVG candidate${deciding ? " (still deciding)" : " (not picked)"}` });
+        }
+      }
+      if (r.p0 != null && r.p1 != null && r.p0 !== r.p1) {
+        for (const f of FIB_SHOW) {
+          c.lines.push({ y: r.p0 - f * (r.p0 - r.p1), from: bt, to: end, kind: "fib", ratio: f,
+            label: `${tag}Fib ${f}${f === 0 ? " (leg extreme)" : f === 1 ? " (sweep wick)" : ""}` });
+        }
+      }
+    }
+    if (r.entryTs) {
+      const et0 = tOf(r.entryTs);
+      c.marks.push({ t: et0, y: r.entry, kind: "entry", label: `${tag}Entry ${long ? "long" : "short"} ${r.qty} sh` });
+      c.lines.push({ y: r.entry, from: et0, to: end, kind: "entry", label: `${tag}Entry` });
+      c.lines.push({ y: r.stop, from: et0, to: end, kind: "stop", label: `${tag}Stop` });
+      c.lines.push({ y: r.target, from: et0, to: end, kind: "target", label: `${tag}Target` });
+      if (r.exitTs) c.marks.push({ t: tOf(r.exitTs), y: r.exitPx, kind: "exit", label: `${tag}Exit: ${outcome}` });
+    }
+  });
+  return c;
 }
 
 // ════════════════════════════ ORB: 5-minute opening range breakout on QQQM (paper)

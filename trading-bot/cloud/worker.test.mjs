@@ -1,7 +1,7 @@
 // node --test cloud/   — engine + broker logic against a fake Alpaca / ntfy (no network).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Session, SPEC, V1, tick, tickAll, orbTick, dashboardState, explainV1 } from "./worker.js";
+import { Session, SPEC, V1, tick, tickAll, orbTick, dashboardState, explainV1, v1Chart } from "./worker.js";
 
 // Same scripted day as tests/test_strategy.py: PSL 100 swept at 09:50, BOS 10:00, FVG [103,104],
 // leg high 114, touch 10:20, push-out close 105 at 10:25 -> long.
@@ -378,4 +378,29 @@ test("dashboard shows each bot's trade with TP and SL", async () => {
   const tr = st.bots.v1.trade;
   assert.equal(tr.entry, 105); assert.equal(tr.tp, 117.1); assert.equal(tr.sl, 98.95); assert.equal(tr.open, true);
   assert.equal(tr.entered, "2025-03-04T15:30:05Z");
+});
+
+test("v1Chart: candles plus the levels, structure, FVG, fib and trade the engine used", () => {
+  const bars = scriptedBars();
+  const s = new Session(V1, 100000);
+  for (const b of bars) { s.onBar(b); if (s.done) break; }
+  const c = v1Chart(s, V1, bars);
+  assert.equal(c.bars.length, bars.length);
+  const line = (kind, extra = () => true) => c.lines.find((l) => l.kind === kind && extra(l));
+  assert.equal(line("level", (l) => /high/.test(l.label)).y, 130);
+  assert.equal(line("level", (l) => /low/.test(l.label)).y, 100);
+  assert.equal(line("structure").y, 107);
+  assert.deepEqual(c.zones.map((z) => [z.kind, z.bottom, z.top]), [["fvg", 103, 104]]);
+  assert.equal(line("fib", (l) => l.ratio === 0.5).y, 106.5);
+  assert.equal(line("entry").y, 105);
+  assert.equal(line("stop").y, 97);
+  assert.equal(line("target").y, 121);
+  assert.deepEqual(c.marks.map((m) => [m.kind, m.t]), [["sweep-up", 590], ["bos", 600], ["entry", 625], ["exit", 715]]);
+
+  // mid-setup: gap shown as a candidate while the engine is still deciding
+  const s2 = new Session(V1, 100000), part = scriptedBars("10:15");
+  for (const b of part) s2.onBar(b);
+  const c2 = v1Chart(s2, V1, part);
+  assert.equal(s2.state, "MARK_ZONE");
+  assert.match(c2.zones[0].label, /still deciding/);
 });
