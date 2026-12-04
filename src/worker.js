@@ -102,6 +102,7 @@ async function evalCode(env, raw, subtotal) {
 
 // ---------- local delivery quote: drive time from the pickup spot (OpenStreetMap geocoding + OSRM routing) ----------
 const DEFAULT_PICKUP = "Myrtle Ave & Monroe St, Passaic, NJ 07055";
+const DEFAULT_PICKUP_LL = [40.862912, -74.133053]; // OSM node where Myrtle Ave meets Monroe St, Passaic NJ 07055
 const DEFAULT_TIERS = [[10, 5], [20, 10], [30, 15]]; // [max minutes, fee]
 const geoCache = new Map();
 const tfetch = (url, opt = {}) => fetch(url, { ...opt, signal: AbortSignal.timeout(6000), headers: { "user-agent": "store-delivery-quote/1.1 (contact via site)", accept: "application/json", ...(opt.headers || {}) } });
@@ -141,6 +142,7 @@ async function deliverySettings(env) {
 }
 async function originLL(env, cfg) {
   if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cfg.ll)) return cfg.ll.split(",").map(Number);
+  if (cfg.pickup === DEFAULT_PICKUP || /myrtle/i.test(cfg.pickup) && /monroe/i.test(cfg.pickup)) return DEFAULT_PICKUP_LL;
   const cached = await env.DB.prepare("SELECT value FROM settings WHERE key='delivery_origin_auto'").first();
   if (cached?.value) { try { const c = JSON.parse(cached.value); if (c.for === cfg.pickup && c.ll) return c.ll; } catch {} }
   let ll = null;
