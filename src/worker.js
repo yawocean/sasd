@@ -324,9 +324,11 @@ async function placeOrder(req, env, ctx) {
     if (p.quantity < need[p.id]) return bad(p.quantity ? `${p.name} only has ${p.quantity} left` : `${p.name} is sold out`, 409);
     i.price = salePrice(p);
   }
-  const qtyBy = {}; items.forEach((i) => (qtyBy[i.id] = (qtyBy[i.id] || 0) + i.qty));
+  // listings with the same bulk deal share one pool, so different items can be mixed toward a tier
   const defRow = await env.DB.prepare("SELECT value FROM settings WHERE key='default_bulk'").first();
-  for (const i of items) { i.price = bulkUnit(effBulk(map[i.id].bulk, defRow ? defRow.value : null), qtyBy[i.id], i.price); subtotal += i.price * i.qty; }
+  const tiersOf = (id) => effBulk(map[id].bulk, defRow ? defRow.value : null), poolOf = (id) => JSON.stringify(tiersOf(id));
+  const qtyBy = {}; items.forEach((i) => (qtyBy[poolOf(i.id)] = (qtyBy[poolOf(i.id)] || 0) + i.qty));
+  for (const i of items) { i.price = bulkUnit(tiersOf(i.id), qtyBy[poolOf(i.id)], i.price); subtotal += i.price * i.qty; }
   subtotal = Math.round(subtotal * 100) / 100;
   const pcs = await env.DB.prepare(`SELECT * FROM product_collections WHERE product_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   const promos = await env.DB.prepare("SELECT * FROM promos WHERE active=1").all();

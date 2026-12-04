@@ -247,7 +247,7 @@ function drawBuy(p, out) {
     <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = avail(p, s, sel.color); return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
   const status = out ? `<span style="color:var(--err)">Sold out</span>` : sized(p) ? (z ? (left <= (p.low_stock || 0) ? `Only ${left} left in ${fullSize(p, z)}` : `In stock · ${fullSize(p, z)}`) : "Pick a size to see availability") : stockNote(p);
   const dls = dealsOn(p);
-  const bulkBox = (p.bulk || []).length ? `<div class="bulk"><div class="up mut">Bulk pricing</div>${p.bulk.map((t) => `<div><span>${t.qty}+ pieces</span><span>${t.total > 0 ? t.qty + " for " + money(t.total) : t.percent + "% off"}</span><b>${money(tierUnit(p, t))} each</b></div>`).join("")}<p class="mut">Applied automatically in your bag. Mix sizes and colors — they all count toward the tier.</p></div>` : "";
+  const bulkBox = (p.bulk || []).length ? `<div class="bulk"><div class="up mut">Bulk pricing</div>${p.bulk.map((t) => `<div><span>${t.qty}+ pieces</span><span>${t.total > 0 ? t.qty + " for " + money(t.total) : t.percent + "% off"}</span><b>${money(tierUnit(p, t))} each</b></div>`).join("")}<p class="mut">Applied automatically in your bag. Mix and match sizes, colors and any other items with the same bulk deal — they all count toward the tier.</p></div>` : "";
   $("#buybox").innerHTML = `${dls.map(dealTag).join("")}<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
     ${bulkBox}
     ${colorBox}
@@ -415,7 +415,7 @@ const tierText = () => tiers().map(([m, f], i, a) => `${i ? a[i - 1][0] + 1 : 0}
 // bulk tiers: the item's total qty across the bag picks the tier
 const bulkTier = (p, q) => (p.bulk || []).reduce((a, t) => (q >= t.qty ? t : a), null);
 const tierUnit = (p, t) => Math.round(Math.min(price(p), t.total > 0 ? t.total / t.qty : price(p) * (100 - t.percent) / 100) * 100) / 100;
-const unit = (lines, l) => { const p = P(l.id), t = bulkTier(p, lines.filter((x) => x.id === l.id).reduce((a, x) => a + x.qty, 0)); return t ? tierUnit(p, t) : price(p); };
+const unit = (lines, l) => { const p = P(l.id), t = bulkTier(p, lines.filter((x) => JSON.stringify(P(x.id).bulk) === JSON.stringify(p.bulk)).reduce((a, x) => a + x.qty, 0)); return t ? tierUnit(p, t) : price(p); };
 const sub = (lines) => lines.reduce((a, l) => a + unit(lines, l) * l.qty, 0);
 const TODAY = () => new Date().toISOString().slice(0, 10);
 const dealFor = (lines) => bestDeal(C.deals, lines.map((l) => ({ pid: l.id, price: unit(lines, l), qty: l.qty, collections: P(l.id).collections })), TODAY());
