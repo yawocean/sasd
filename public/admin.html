@@ -7,7 +7,7 @@
 <title>Admin — North Jersey Resells</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="/assets/style.css">
 <style>
 body{min-height:100vh}
 .login{max-width:380px;margin:14vh auto;padding:0 24px}
@@ -56,13 +56,11 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
 </style>
 </head>
 <body>
-<div id="setup" class="wrap" style="display:none"><div class="notice" style="margin-top:60px">Supabase is not connected yet. Fill in <code>js/config.js</code> and run <code>supabase/schema.sql</code> — see <code>SETUP.md</code>.</div></div>
 
 <div class="login" id="login" style="display:none">
   <div class="up mut">North Jersey Resells</div>
   <h1>Admin sign in</h1>
   <form id="loginForm">
-    <label>Email</label><input type="email" id="lEmail" autocomplete="username" required>
     <label>Password</label><input type="password" id="lPass" autocomplete="current-password" required>
     <button class="btn" style="width:100%;margin-top:22px">Sign in</button>
     <p class="mut" id="lMsg" style="margin-top:14px;font-size:13px"></p>
@@ -78,7 +76,7 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
     <button data-p="collections">Collections</button>
     <button data-p="testimonials">Testimonials</button>
     <button data-p="settings">Settings</button>
-    <div class="foot"><a class="btn ghost sm" href="index.html" target="_blank">View store</a><button class="btn ghost sm" id="logout">Log out</button></div>
+    <div class="foot"><a class="btn ghost sm" href="/" target="_blank">View store</a><button class="btn ghost sm" id="logout">Log out</button></div>
   </aside>
   <main>
     <button class="btn ghost sm burger" onclick="$('#side').classList.toggle('on')">Menu</button>
@@ -131,9 +129,7 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
 <div class="scrim" id="scrim" onclick="closeDrawer()"></div>
 <div class="drawer" id="drawer"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="js/config.js"></script>
-<script src="js/db.js"></script>
-<script src="js/admin.js"></script>
+<script src="/js/common.js"></script>
+<script src="/js/admin.js"></script>
 </body>
 </html>

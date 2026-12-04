@@ -1,0 +1,26 @@
+name = "northjersey-resells"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/media/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "njr-store"
+database_id = "bde9b407-ac06-443e-b7b3-9e5117f66e0d"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "njr-media"
+
+# Order + contact emails go to ADMIN_EMAIL (must be a verified address in Email Routing).
+[[send_email]]
+name = "ORDER_EMAIL"
+
+[vars]
+ADMIN_EMAIL = ""   # e.g. you@gmail.com (verified destination in Email Routing)
+MAIL_FROM = ""     # e.g. orders@yourdomain.com (domain with Email Routing on)
+# Secret (not here): npx wrangler secret put ADMIN_PASSWORD_HASH

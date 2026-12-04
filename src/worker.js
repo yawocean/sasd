@@ -1,0 +1,301 @@
+// North Jersey Resells — Cloudflare Worker: JSON API + R2 media + static site (./public).
+// Bindings (wrangler.toml): DB (D1), MEDIA (R2), ORDER_EMAIL (send_email), ASSETS (static).
+// Secrets: ADMIN_PASSWORD_HASH (from scripts/hash-password.mjs). Vars: ADMIN_EMAIL, MAIL_FROM.
+import { EmailMessage } from "cloudflare:email";
+
+const SESSION_DAYS = 7;
+const STATUSES = ["pending", "confirmed", "processing", "shipped", "completed", "cancelled"];
+const enc = new TextEncoder();
+const uid = () => crypto.randomUUID();
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
+const bad = (msg, status = 400) => json({ error: msg }, status);
+const str = (v, max = 5000) => String(v ?? "").trim().slice(0, max);
+const isEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function sha256(s) { return b64(await crypto.subtle.digest("SHA-256", enc.encode(s))); }
+function safeEq(a, b) { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; }
+async function verifyPassword(pw, stored) {
+  // stored: pbkdf2$<iterations>$<saltB64>$<hashB64>
+  const [alg, it, salt, hash] = String(stored || "").split("$");
+  if (alg !== "pbkdf2" || !hash) return false;
+  const key = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: Uint8Array.from(atob(salt), (c) => c.charCodeAt(0)), iterations: +it }, key, 256);
+  return safeEq(b64(bits), hash);
+}
+
+// Sliding-window rate limit stored in D1. Returns true if allowed.
+async function rateLimit(env, key, max, windowSec) {
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare("DELETE FROM rate_limits WHERE at < ?").bind(now - 86400).run();
+  const { n } = await env.DB.prepare("SELECT COUNT(*) n FROM rate_limits WHERE k=? AND at>?").bind(key, now - windowSec).first();
+  if (n >= max) return false;
+  await env.DB.prepare("INSERT INTO rate_limits(k,at) VALUES(?,?)").bind(key, now).run();
+  return true;
+}
+
+function cookie(req, name) { const m = (req.headers.get("cookie") || "").match(new RegExp("(?:^|; )" + name + "=([^;]+)")); return m && m[1]; }
+async function isAdmin(req, env) {
+  const t = cookie(req, "njr_s"); if (!t) return false;
+  const row = await env.DB.prepare("SELECT expires_at FROM sessions WHERE token_hash=?").bind(await sha256(t)).first();
+  return !!row && row.expires_at > Date.now();
+}
+const log = (env, action, detail = "") => env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind(action, str(detail, 300)).run();
+
+async function sendMail(env, subject, html, replyTo) {
+  if (!env.ORDER_EMAIL || !env.ADMIN_EMAIL || !env.MAIL_FROM) return;
+  const boundary = "b" + uid().replace(/-/g, "");
+  const raw = [
+    `From: North Jersey Resells <${env.MAIL_FROM}>`, `To: ${env.ADMIN_EMAIL}`,
+    replyTo ? `Reply-To: ${replyTo}` : "", `Subject: ${subject.replace(/[\r\n]/g, " ")}`,
+    `Message-ID: <${uid()}@${env.MAIL_FROM.split("@")[1]}>`, `Date: ${new Date().toUTCString()}`,
+    "MIME-Version: 1.0", `Content-Type: multipart/alternative; boundary="${boundary}"`, "",
+    `--${boundary}`, "Content-Type: text/html; charset=utf-8", "", html, `--${boundary}--`, "",
+  ].filter((l, i) => l !== "" || i > 3).join("\r\n");
+  await env.ORDER_EMAIL.send(new EmailMessage(env.MAIL_FROM, env.ADMIN_EMAIL, raw));
+}
+
+async function catalog(env, admin) {
+  const where = admin ? "" : "WHERE active=1";
+  const [p, im, pc, c, t, s] = await env.DB.batch([
+    env.DB.prepare(`SELECT * FROM products ${where} ORDER BY created_at DESC`),
+    env.DB.prepare("SELECT * FROM product_images ORDER BY display_order"),
+    env.DB.prepare("SELECT * FROM product_collections"),
+    env.DB.prepare(`SELECT * FROM collections ${where} ORDER BY display_order, created_at`),
+    env.DB.prepare(`SELECT * FROM testimonials ${where} ORDER BY display_order, created_at`),
+    env.DB.prepare("SELECT * FROM settings"),
+  ]);
+  const imgs = {}, cols = {};
+  im.results.forEach((r) => (imgs[r.product_id] ||= []).push(r.image_url));
+  pc.results.forEach((r) => (cols[r.product_id] ||= []).push(r.collection_id));
+  const products = p.results.map((r) => ({ ...r, images: imgs[r.id] || [], collections: cols[r.id] || [] }));
+  const collections = c.results.map((r) => ({ ...r, count: products.filter((x) => x.active && x.collections.includes(r.id)).length }));
+  return { products, collections, testimonials: t.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
+}
+
+async function placeOrder(req, env, ctx) {
+  const ip = req.headers.get("cf-connecting-ip") || "x";
+  const b = await req.json().catch(() => null); if (!b) return bad("Bad request");
+  const key = str(b.key, 64), name = str(b.customer?.name, 120), email = str(b.customer?.email, 200).toLowerCase();
+  const ful = str(b.customer?.fulfillment, 20), ship = str(b.customer?.shipping, 600), notes = str(b.customer?.notes, 1000);
+  // Duplicate submission → return the existing order.
+  const dup = key && await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
+  if (dup) return json({ code: dup.confirmation_code, duplicate: true });
+  if (!key || !name) return bad("Name is required");
+  if (!isEmail(email)) return bad("A valid email is required");
+  if (!["shipping", "pickup", "delivery"].includes(ful)) return bad("Choose shipping, pickup or delivery");
+  if (ful !== "pickup" && ship.length < 5) return bad("Address is required");
+  const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), qty: parseInt(i.qty) })) : [];
+  if (!items.length || items.some((i) => !(i.qty > 0 && i.qty <= 99))) return bad("Your bag is empty");
+  if (!(await rateLimit(env, "order:" + ip, 5, 600))) return bad("Too many orders — try again in a few minutes", 429);
+
+  const rows = await env.DB.prepare(`SELECT * FROM products WHERE id IN (${items.map(() => "?").join(",")})`).bind(...items.map((i) => i.id)).all();
+  const map = Object.fromEntries(rows.results.map((r) => [r.id, r]));
+  let subtotal = 0;
+  for (const i of items) {
+    const p = map[i.id];
+    if (!p || !p.active) return bad("An item in your bag is no longer available", 409);
+    if (p.quantity < i.qty) return bad(p.quantity ? `${p.name} only has ${p.quantity} left` : `${p.name} is sold out`, 409);
+    subtotal += p.price * i.qty;
+  }
+  const setting = await env.DB.prepare("SELECT value FROM settings WHERE key='shipping_cost'").first();
+  const shipCost = ful === "shipping" ? Number(setting?.value ?? 10) : 0;
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const code = "NJR-" + [...crypto.getRandomValues(new Uint8Array(6))].map((x) => A[x % 32]).join("");
+  const orderId = uid();
+  const firstImg = await env.DB.prepare(`SELECT product_id, image_url FROM product_images WHERE display_order=(SELECT MIN(display_order) FROM product_images x WHERE x.product_id=product_images.product_id)`).all();
+  const img = Object.fromEntries(firstImg.results.map((r) => [r.product_id, r.image_url]));
+  // One transaction: stock decrements hit CHECK(quantity>=0), so a race that would oversell rolls everything back.
+  const stmts = [
+    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, subtotal + shipCost),
+  ];
+  for (const i of items) {
+    const p = map[i.id];
+    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal) VALUES(?,?,?,?,?,?,?,?)")
+      .bind(uid(), orderId, p.id, p.name, img[p.id] || null, p.price, i.qty, p.price * i.qty));
+    stmts.push(env.DB.prepare("UPDATE products SET quantity=quantity-?, updated_at=datetime('now') WHERE id=?").bind(i.qty, p.id));
+  }
+  stmts.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES('order placed',?)").bind(code));
+  try { await env.DB.batch(stmts); }
+  catch (e) {
+    const again = await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
+    if (again) return json({ code: again.confirmation_code, duplicate: true });
+    return bad("Some items just sold out — please review your bag", 409);
+  }
+  const origin = new URL(req.url).origin;
+  const lines = items.map((i) => { const p = map[i.id], u = img[p.id] ? origin + img[p.id] : ""; return `<tr><td>${u ? `<img src="${u}" width="64">` : ""}</td><td>${esc(p.name)}${u ? `<br><a href="${u}">image</a>` : ""}</td><td>$${p.price.toFixed(2)}</td><td>×${i.qty}</td><td>$${(p.price * i.qty).toFixed(2)}</td></tr>`; }).join("");
+  ctx.waitUntil(sendMail(env, `New order ${code} — $${(subtotal + shipCost).toFixed(2)}`,
+    `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
+     <p>${esc(name)} · ${esc(email)}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
+     <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
+     <p>Subtotal $${subtotal.toFixed(2)}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${(subtotal + shipCost).toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
+  return json({ code, subtotal, shipping: shipCost, total: subtotal + shipCost,
+    items: items.map((i) => ({ name: map[i.id].name, qty: i.qty, price: map[i.id].price, image: img[i.id] || null })) });
+}
+
+async function admin(req, env, path) {
+  const m = req.method;
+  if (path === "/api/admin/login" && m === "POST") {
+    const ip = req.headers.get("cf-connecting-ip") || "x";
+    if (!(await rateLimit(env, "login:" + ip, 5, 900))) return bad("Too many attempts. Try again in 15 minutes.", 429);
+    const { password } = await req.json().catch(() => ({}));
+    if (!env.ADMIN_PASSWORD_HASH) return bad("Admin password not configured on the server", 500);
+    if (!(await verifyPassword(String(password || ""), env.ADMIN_PASSWORD_HASH))) return bad("Wrong password", 401);
+    const token = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, "");
+    await env.DB.prepare("DELETE FROM sessions WHERE expires_at<?").bind(Date.now()).run();
+    await env.DB.prepare("INSERT INTO sessions VALUES(?,?)").bind(await sha256(token), Date.now() + SESSION_DAYS * 864e5).run();
+    await log(env, "admin login");
+    return json({ ok: true }, 200, { "set-cookie": `njr_s=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}` });
+  }
+  if (path === "/api/admin/logout") {
+    const t = cookie(req, "njr_s"); if (t) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha256(t)).run();
+    return json({ ok: true }, 200, { "set-cookie": "njr_s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0" });
+  }
+  if (!(await isAdmin(req, env))) return bad("Not signed in", 401);
+  // CSRF guard on writes: cookie is SameSite=Strict and we also require our custom header.
+  if (m !== "GET" && req.headers.get("x-njr") !== "1") return bad("Forbidden", 403);
+  const body = m === "GET" || path === "/api/admin/upload" ? null : await req.json().catch(() => ({}));
+  const seg = path.split("/").slice(3); // e.g. ["products", id, "stock"]
+
+  if (path === "/api/admin/me") return json({ ok: true });
+  if (path === "/api/admin/data") {
+    const cat = await catalog(env, true);
+    const [o, oi, lg, msg] = await env.DB.batch([
+      env.DB.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 500"),
+      env.DB.prepare("SELECT * FROM order_items"),
+      env.DB.prepare("SELECT * FROM activity_log ORDER BY id DESC LIMIT 30"),
+      env.DB.prepare("SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT 100"),
+    ]);
+    const its = {}; oi.results.forEach((r) => (its[r.order_id] ||= []).push(r));
+    return json({ ...cat, orders: o.results.map((r) => ({ ...r, items: its[r.id] || [] })), log: lg.results, messages: msg.results });
+  }
+  if (path === "/api/admin/upload" && m === "POST") {
+    const type = req.headers.get("content-type") || "";
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(type)) return bad("Images only");
+    const len = +req.headers.get("content-length") || 0; if (len > 8e6) return bad("Image too large (8MB max)");
+    const key = `${str(new URL(req.url).searchParams.get("folder"), 20).replace(/[^a-z]/g, "") || "misc"}/${uid()}.${type.split("/")[1]}`;
+    await env.MEDIA.put(key, req.body, { httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" } });
+    return json({ url: "/media/" + key });
+  }
+  if (seg[0] === "products") {
+    const id = seg[1];
+    if (m === "POST" && !id) { // create or full update
+      const pid = str(body.id, 64) || uid(), name = str(body.name, 200);
+      const price = Number(body.price), qty = Math.max(0, parseInt(body.quantity) || 0);
+      if (!name || !(price >= 0)) return bad("Name and price are required");
+      const images = (Array.isArray(body.images) ? body.images : []).map((u) => str(u, 500)).filter((u) => u.startsWith("/media/") || u.startsWith("/assets/")).slice(0, 20);
+      const cols = (Array.isArray(body.collections) ? body.collections : []).map((c) => str(c, 64)).slice(0, 50);
+      const exists = await env.DB.prepare("SELECT 1 FROM products WHERE id=?").bind(pid).first();
+      const vals = [name, str(body.description, 5000), price, qty, str(body.category, 80), body.featured ? 1 : 0, body.new_arrival ? 1 : 0, body.active === false ? 0 : 1];
+      const st = [exists
+        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
+        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,id) VALUES(?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
+        env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(pid),
+        env.DB.prepare("DELETE FROM product_collections WHERE product_id=?").bind(pid),
+        ...images.map((u, i) => env.DB.prepare("INSERT INTO product_images VALUES(?,?,?,?)").bind(uid(), pid, u, i)),
+        ...cols.map((c) => env.DB.prepare("INSERT OR IGNORE INTO product_collections SELECT ?, id FROM collections WHERE id=?").bind(pid, c)),
+        env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind(exists ? "listing updated" : "listing added", name)];
+      await env.DB.batch(st);
+      return json({ id: pid });
+    }
+    if (id && seg[2] === "stock" && m === "POST") {
+      if (body.set !== undefined) await env.DB.prepare("UPDATE products SET quantity=MAX(0,?),updated_at=datetime('now') WHERE id=?").bind(parseInt(body.set) || 0, id).run();
+      else await env.DB.prepare("UPDATE products SET quantity=MAX(0,quantity+?),updated_at=datetime('now') WHERE id=?").bind(parseInt(body.delta) || 0, id).run();
+      const r = await env.DB.prepare("SELECT name,quantity FROM products WHERE id=?").bind(id).first();
+      await log(env, "stock → " + r?.quantity, r?.name);
+      return json({ quantity: r?.quantity ?? 0 });
+    }
+    if (id && m === "PATCH") {
+      const f = ["active", "featured", "new_arrival"].filter((k) => k in body);
+      for (const k of f) await env.DB.prepare(`UPDATE products SET ${k}=? WHERE id=?`).bind(body[k] ? 1 : 0, id).run();
+      if ("price" in body && Number(body.price) >= 0) await env.DB.prepare("UPDATE products SET price=? WHERE id=?").bind(Number(body.price), id).run();
+      return json({ ok: true });
+    }
+    if (id && m === "DELETE") {
+      const r = await env.DB.prepare("SELECT name FROM products WHERE id=?").bind(id).first();
+      await env.DB.batch([env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(id), env.DB.prepare("DELETE FROM product_collections WHERE product_id=?").bind(id), env.DB.prepare("DELETE FROM products WHERE id=?").bind(id)]);
+      await log(env, "listing deleted", r?.name);
+      return json({ ok: true });
+    }
+  }
+  if (seg[0] === "collections" || seg[0] === "testimonials") {
+    const t = seg[0], id = seg[1];
+    if (id === "reorder" && m === "POST") {
+      await env.DB.batch((body.ids || []).slice(0, 500).map((x, i) => env.DB.prepare(`UPDATE ${t} SET display_order=? WHERE id=?`).bind(i, str(x, 64))));
+      return json({ ok: true });
+    }
+    if (m === "POST" && !id) {
+      if (t === "collections") {
+        const cid = str(body.id, 64) || uid(), name = str(body.name, 120); if (!name) return bad("Name required");
+        const cover = str(body.cover_image, 500) || null, act = body.active === false ? 0 : 1, desc = str(body.description, 1000);
+        const ex = await env.DB.prepare("SELECT 1 FROM collections WHERE id=?").bind(cid).first();
+        if (ex) await env.DB.prepare("UPDATE collections SET name=?,description=?,cover_image=?,active=? WHERE id=?").bind(name, desc, cover, act, cid).run();
+        else await env.DB.prepare("INSERT INTO collections(id,name,description,cover_image,active,display_order) VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(display_order),0)+1 FROM collections))").bind(cid, name, desc, cover, act).run();
+        await log(env, ex ? "collection updated" : "collection added", name);
+        return json({ id: cid });
+      }
+      const url = str(body.image_url, 500); if (!url.startsWith("/media/")) return bad("Upload an image first");
+      await env.DB.prepare("INSERT INTO testimonials(id,image_url,display_order) VALUES(?,?,(SELECT COALESCE(MAX(display_order),0)+1 FROM testimonials))").bind(uid(), url).run();
+      await log(env, "testimonial added");
+      return json({ ok: true });
+    }
+    if (id && m === "PATCH") { await env.DB.prepare(`UPDATE ${t} SET active=? WHERE id=?`).bind(body.active ? 1 : 0, id).run(); return json({ ok: true }); }
+    if (id && m === "DELETE") { await env.DB.prepare(`DELETE FROM ${t} WHERE id=?`).bind(id).run(); await log(env, t.slice(0, -1) + " deleted"); return json({ ok: true }); }
+  }
+  if (seg[0] === "orders" && seg[1] && seg[2] === "status" && m === "POST") {
+    const s = str(body.status, 20); if (!STATUSES.includes(s)) return bad("Bad status");
+    const o = await env.DB.prepare("SELECT status, confirmation_code FROM orders WHERE id=?").bind(seg[1]).first();
+    if (!o) return bad("Not found", 404);
+    if (o.status === "cancelled" && s !== "cancelled") return bad("Cancelled orders can't be reopened — stock was already returned");
+    const st = [env.DB.prepare("UPDATE orders SET status=? WHERE id=?").bind(s, seg[1])];
+    if (s === "cancelled" && o.status !== "cancelled") // give stock back exactly once
+      st.push(env.DB.prepare("UPDATE products SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=products.id) WHERE id IN (SELECT product_id FROM order_items WHERE order_id=?)").bind(seg[1], seg[1]));
+    st.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("order → " + s, o.confirmation_code));
+    await env.DB.batch(st);
+    return json({ ok: true });
+  }
+  if (path === "/api/admin/settings" && m === "POST") {
+    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text"];
+    await env.DB.batch(Object.entries(body).filter(([k]) => allowed.includes(k)).map(([k, v]) => env.DB.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, str(v, 5000))));
+    await log(env, "settings updated");
+    return json({ ok: true });
+  }
+  return bad("Not found", 404);
+}
+
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url), path = url.pathname;
+    try {
+      if (path.startsWith("/media/")) {
+        const obj = await env.MEDIA.get(decodeURIComponent(path.slice(7)));
+        if (!obj) return new Response("Not found", { status: 404 });
+        const h = new Headers(); obj.writeHttpMetadata(h); h.set("etag", obj.httpEtag);
+        return new Response(obj.body, { headers: h });
+      }
+      if (path === "/api/catalog" && req.method === "GET") return json(await catalog(env, false), 200, { "cache-control": "public, max-age=15" });
+      if (path === "/api/orders" && req.method === "POST") return await placeOrder(req, env, ctx);
+      if (path === "/api/contact" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const n = str(b.name, 120), e = str(b.email, 200).toLowerCase(), msg = str(b.message, 4000);
+        if (!n || !isEmail(e) || msg.length < 2) return bad("Please fill in every field.");
+        if (!(await rateLimit(env, "contact:" + (req.headers.get("cf-connecting-ip") || "x"), 3, 600))) return bad("Too many messages — try again later.", 429);
+        await env.DB.prepare("INSERT INTO contact_messages VALUES(?,?,?,?,datetime('now'))").bind(uid(), n, e, msg).run();
+        ctx.waitUntil(sendMail(env, `Message from ${n}`, `<p><b>${esc(n)}</b> (${esc(e)})</p><p>${esc(msg).replace(/\n/g, "<br>")}</p>`, e).catch(() => {}));
+        return json({ ok: true });
+      }
+      if (path.startsWith("/api/admin/")) return await admin(req, env, path);
+      if (path.startsWith("/api/")) return bad("Not found", 404);
+      const res = await env.ASSETS.fetch(req);
+      const h = new Headers(res.headers);
+      h.set("x-content-type-options", "nosniff"); h.set("referrer-policy", "strict-origin-when-cross-origin"); h.set("x-frame-options", "DENY");
+      return new Response(res.body, { status: res.status, headers: h });
+    } catch (e) {
+      console.log(e);
+      return bad("Server error", 500);
+    }
+  },
+};
