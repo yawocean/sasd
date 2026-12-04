@@ -286,7 +286,7 @@ async function viewAccount(tab) {
           <button class="btn" style="width:100%;margin-top:26px">${t === "in" ? "Sign in" : "Create account"}</button><div class="err" id="authErr"></div>
         </form></div>
         <div class="acside"><div class="up mut">Why an account</div><ul><li>Every confirmation code in one place</li><li>Track pending &amp; past orders</li><li>Saved address at checkout</li></ul>
-          <p class="mut" style="font-size:13px;margin-top:22px">Ordered as a guest? <a href="#" onclick="guestLookup();return false" style="color:#fff;border-bottom:1px solid #555">Look up an order with its code</a></p></div></div></div>`;
+          ${savedCodes()}<p class="mut" style="font-size:13px;margin-top:22px">Ordered as a guest? <a href="#" onclick="guestLookup();return false" style="color:#fff;border-bottom:1px solid #555">Look up an order with its code</a></p></div></div></div>`;
     $("#authF").onsubmit = async (e) => {
       e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector(".btn"); $("#authErr").textContent = ""; b.disabled = true;
       try {
@@ -335,6 +335,13 @@ async function viewAccount(tab) {
 }
 const claimForm = () => `<form id="claimF" class="toolbar" style="margin-top:30px;gap:10px"><span class="mut" style="font-size:13px">Ordered before signing up? Add it with its code:</span><input name="code" placeholder="NJR-XXXXXX" style="max-width:200px;text-transform:uppercase"><button class="btn ghost sm">Add order</button></form>`;
 window.viewAccount = viewAccount;
+window.saveReceipt = () => {
+  const r = window.lastReceipt; if (!r) return;
+  const t = ["NORTH JERSEY RESELLS — ORDER RECEIPT", "", "Confirmation code: " + r.code, "Name: " + r.name, "Email: " + r.email, "Method: " + r.method, "", ...r.items.map((x) => `${x.qty} x ${x.name}${x.label ? " (" + x.label + ")" : ""} — $${(x.price * x.qty).toFixed(2)}`), "", "Total: $" + Number(r.total).toFixed(2), "", "Pay by Zelle — make sure the name says Jack.", "Keep this code to check your order."].join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/plain" })); a.download = "order-" + r.code + ".txt"; document.body.appendChild(a); a.click(); a.remove();
+  toast("Receipt saved");
+};
+const savedCodes = () => { const l = LS.get("orders", []); return l.length ? `<div class="up mut" style="margin-top:26px">Saved codes on this device</div>${l.map((o) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #222"><b>${esc(o.code)}</b><span class="mut">${o.total != null ? money(o.total) : ""}</span></div>`).join("")}` : ""; };
 window.signOut = async () => { try { await api("/api/account/logout", { method: "POST" }); } catch {} ME = { account: null }; $("#acctLink").textContent = "Account"; toast("Signed out"); if (!$("#sheet").classList.contains("on")) viewAccount(); };
 window.guestLookup = () => viewOrders();
 
@@ -575,7 +582,8 @@ async function place() {
     const r = await api("/api/orders", { method: "POST", body: JSON.stringify({ key: co.key, items: co.lines, discount_code: co.code, customer: { name: i.name, email: i.email, zelle_name: ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle.trim(), fulfillment: co.ful, shipping: where, notes: i.notes } }) });
     if (!co.direct) bag = []; else bag = bag.map((l) => { const x = co.lines.find((y) => lkey(y) === lkey(l)); return x ? { ...l, qty: l.qty - x.qty } : l; }).filter((l) => l.qty > 0);
     saveBag();
-    const mine = LS.get("orders", []); mine.unshift({ code: r.code, email: i.email.toLowerCase() }); LS.set("orders", mine.slice(0, 50));
+    const mine = LS.get("orders", []); mine.unshift({ code: r.code, email: i.email.toLowerCase(), total: r.total, at: new Date().toISOString() }); LS.set("orders", mine.slice(0, 50));
+    window.lastReceipt = { code: r.code, total: r.total, name: i.name, email: i.email, method: fulName(co.ful), items: co.lines.map((l, k) => ({ name: P(l.id).name, label: vlabel(P(l.id), l), qty: l.qty, price: r.items?.[k]?.price ?? unit(co.lines, l) })) };
     const placed = co.lines.map((l, k) => ({ p: P(l.id), ...l, u: r.items?.[k]?.price ?? unit(co.lines, l) }));
     $("#sheet").innerHTML = `<div class="dh" style="position:fixed;top:0;left:0;right:0;background:#000;z-index:2"><h3>Order received</h3><button class="x" onclick="closeAll()">×</button></div>
       <div class="wrap" style="max-width:720px;padding:120px 18px 80px">
@@ -583,11 +591,11 @@ async function place() {
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
         ${zelleBox(r.code, r.total)}
-        <p class="mut" style="line-height:1.7">Keep this code${ME && ME.account ? ` — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>` : " — screenshot it or write it down"}. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
+        <p class="mut" style="font-size:12px;margin-bottom:10px">✓ Code saved on this device — find it again under Account → Saved codes.</p><p class="mut" style="line-height:1.7">Keep this code${ME && ME.account ? ` — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>` : " — screenshot it or write it down"}. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
         <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(x.u)} × ${x.qty}</div></div><div style="font-size:13px">${money(x.u * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
         <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Zelle", ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
-        <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/account'">${ME && ME.account ? "My orders" : "Create account to track"}</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
+        <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="saveReceipt()">Save receipt</button><button class="btn ghost" onclick="closeAll();location.hash='#/account'">${ME && ME.account ? "My orders" : "Create account to track"}</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
       </div>`;
     loadCatalogQuiet();
   } catch (e) { await loadCatalogQuiet(); if (/sign in/i.test(e.message)) { await loadMe(); co.step = 1; } drawCheckout(e.message); }
