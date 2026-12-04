@@ -62,6 +62,9 @@ async function sendMail(env, subject, html, replyTo) {
 const salePrice = (p) => Math.round(p.price * (1 - Math.min(100, Math.max(0, p.discount || 0)) / 100) * 100) / 100;
 
 // bulk pricing tiers: [{qty, percent}] — the biggest tier reached by that item's total quantity applies
+const DEFAULT_BULK = '[{"qty":10,"percent":10},{"qty":20,"percent":15},{"qty":50,"percent":20}]';
+// a listing's own bulk tiers win; otherwise the store-wide default applies, so every product can be bought in bulk
+const effBulk = (own, def) => { const o = parseBulk(own); return o.length ? o : parseBulk(def == null ? DEFAULT_BULK : def); };
 function parseBulk(raw) { try { return (JSON.parse(raw || "[]") || []).map((t) => ({ qty: Math.floor(+t.qty), total: Math.max(0, +t.total || 0), percent: Math.min(90, Math.max(0, +t.percent || 0)) })).filter((t) => t.qty >= 2 && (t.total > 0 || t.percent > 0)).sort((a, b) => a.qty - b.qty); } catch { return []; } }
 // each tier is either a bundle total ("10 for $450" -> $45 each) or a % off; the biggest tier reached applies, never above the normal price
 function bulkUnit(tiers, q, base) {
@@ -88,7 +91,8 @@ async function catalog(env, admin) {
   im.results.forEach((r) => (imgs[r.product_id] ||= []).push(r.image_url));
   pc.results.forEach((r) => (cols[r.product_id] ||= []).push(r.collection_id));
   sz.results.forEach((r) => ((sizes[r.product_id] ||= {})[r.size] = r.quantity));
-  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {}, colors: (() => { try { return JSON.parse(r.colors || "[]"); } catch { return []; } })(), bulk: parseBulk(r.bulk), cost: admin ? r.cost : undefined }));
+  const sets = Object.fromEntries(s.results.map((r) => [r.key, r.value]));
+  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {}, colors: (() => { try { return JSON.parse(r.colors || "[]"); } catch { return []; } })(), bulk: effBulk(r.bulk, sets.default_bulk), bulk_own: parseBulk(r.bulk).length > 0, cost: admin ? r.cost : undefined }));
   const collections = c.results.map((r) => ({ ...r, count: products.filter((x) => x.active && x.collections.includes(r.id)).length }));
   return { products, collections, testimonials: t.results, popups: pu.results, deals: pr.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
 }
@@ -321,7 +325,8 @@ async function placeOrder(req, env, ctx) {
     i.price = salePrice(p);
   }
   const qtyBy = {}; items.forEach((i) => (qtyBy[i.id] = (qtyBy[i.id] || 0) + i.qty));
-  for (const i of items) { i.price = bulkUnit(parseBulk(map[i.id].bulk), qtyBy[i.id], i.price); subtotal += i.price * i.qty; }
+  const defRow = await env.DB.prepare("SELECT value FROM settings WHERE key='default_bulk'").first();
+  for (const i of items) { i.price = bulkUnit(effBulk(map[i.id].bulk, defRow ? defRow.value : null), qtyBy[i.id], i.price); subtotal += i.price * i.qty; }
   subtotal = Math.round(subtotal * 100) / 100;
   const pcs = await env.DB.prepare(`SELECT * FROM product_collections WHERE product_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   const promos = await env.DB.prepare("SELECT * FROM promos WHERE active=1").all();
@@ -639,7 +644,7 @@ async function admin(req, env, path) {
     return json(await sendTelegram(env, "✅ Test from your store — Telegram alerts are working."));
   }
   if (path === "/api/admin/settings" && m === "POST") {
-    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text", "pickup_address", "delivery_origin_ll", "delivery_tiers"];
+    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text", "pickup_address", "delivery_origin_ll", "delivery_tiers", "default_bulk"];
     await env.DB.batch(Object.entries(body).filter(([k]) => allowed.includes(k)).map(([k, v]) => env.DB.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, str(v, 5000))));
     await log(env, "settings updated");
     return json({ ok: true });

@@ -105,7 +105,7 @@ editProduct = function (id) {
   };
   $("#addCol").onclick = () => { colors.push({ name: "", hex: "#888888", swatch: "", image: "", _st: {} }); drawCols(); drawStock(); $$("#colBox [data-k=name]").pop()?.focus(); };
   drawCols();
-  const bulk = (p.bulk && p.bulk.length ? p.bulk : [{ qty: 10 }, { qty: 20 }, { qty: 50 }]).map((t) => ({ qty: t.qty, total: t.total || "", percent: t.percent || "" }));
+  const bulk = (p.bulk_own && p.bulk.length ? p.bulk : [{ qty: 10 }, { qty: 20 }, { qty: 50 }]).map((t) => ({ qty: t.qty, total: t.total || "", percent: t.percent || "" }));
   const PRESETS = { alo: [[10, 450], [20, 800], [50, 1750]], ess: [[10, 360], [20, 660], [50, 1400]] };
   const drawBulk = () => {
     const pr = sale({ price: +$("#pf").price.value || 0, discount: +$("#pf").discount.value || 0 }), cost = +$("#pf").cost.value || 0;

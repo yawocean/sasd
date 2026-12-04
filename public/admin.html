@@ -237,6 +237,8 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
         <label>About — text</label><textarea id="sAboutText" rows="5"></textarea>
         <label>About — image</label><div class="row"><img id="sAboutImg" style="width:120px;height:90px;object-fit:cover;background:var(--bg3)"><label class="btn ghost sm" style="margin:0;color:#fff">Change<input type="file" accept="image/*" hidden id="sAboutUp"></label></div>
         <div class="g2"><div><label>Instagram handle</label><input id="sIg"></div><div><label>USPS shipping ($)</label><input id="sShip" type="number" min="0" step="0.01"></div></div>
+        <div class="up mut" style="margin:30px 0 6px">Bulk buying — applies to every listing automatically</div>
+        <label>Default bulk discount <span class="mut" style="text-transform:none;letter-spacing:0">— pieces:% off, comma separated. A listing's own bulk pricing overrides this. Leave empty to turn off.</span></label><input id="sBulk" placeholder="10:10, 20:15, 50:20">
         <div class="up mut" style="margin:30px 0 6px">Pickup &amp; local delivery</div>
         <div class="g2"><div><label>Pickup spot (delivery starts here)</label><input id="sPick" placeholder="Myrtle Ave & Monroe St, Passaic, NJ 07055"></div>
           <div><label>Exact pin (lat, lng — optional)</label><input id="sLL" placeholder="e.g. 40.8571, -74.1243"></div></div>

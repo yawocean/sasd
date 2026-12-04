@@ -185,12 +185,13 @@ let aboutImg = "";
 function renderSettings() {
   const s = D.settings; aboutImg = s.about_image || "";
   $("#sAboutTitle").value = s.about_title || ""; $("#sAboutText").value = s.about_text || ""; $("#sAboutImg").src = aboutImg;
+  try { $("#sBulk").value = JSON.parse(s.default_bulk ?? '[{"qty":10,"percent":10},{"qty":20,"percent":15},{"qty":50,"percent":20}]').map((t) => t.qty + ":" + t.percent).join(", "); } catch { $("#sBulk").value = ""; }
   $("#sIg").value = s.instagram || ""; $("#sShip").value = s.shipping_cost ?? 10; $("#sPick").value = s.pickup_address || ""; $("#sLL").value = s.delivery_origin_ll || "";
   try { tiersE = JSON.parse(s.delivery_tiers || "null") || [[10, 5], [20, 10], [30, 15]]; } catch { tiersE = [[10, 5], [20, 10], [30, 15]]; } drawTiers();
   $("#sMsgs").innerHTML = D.messages.map((m) => `<div style="display:block"><b>${esc(m.name)}</b> <a class="mut" href="mailto:${esc(m.email)}">${esc(m.email)}</a> <span class="mut" style="float:right">${when(m.created_at)}</span><p class="mut" style="margin-top:4px;white-space:pre-wrap">${esc(m.message)}</p></div>`).join("") || `<p class="mut">No messages yet.</p>`;
 }
 $("#sAboutUp").onchange = async (e) => { try { toast("Uploading…"); aboutImg = await upload(e.target.files[0], "about"); $("#sAboutImg").src = aboutImg; toast("Image ready — click Save"); } catch (err) { toast(err.message); } };
-window.saveSettings = () => run(() => post("/api/admin/settings", { about_title: $("#sAboutTitle").value, about_text: $("#sAboutText").value, about_image: aboutImg, instagram: $("#sIg").value.replace(/^@/, ""), shipping_cost: Math.max(0, +$("#sShip").value || 0), pickup_address: $("#sPick").value.trim(), delivery_origin_ll: $("#sLL").value.trim(), delivery_tiers: JSON.stringify(tiersE.filter(([m]) => +m > 0).sort((a, b) => a[0] - b[0])) }), "Settings saved");
+window.saveSettings = () => run(() => post("/api/admin/settings", { about_title: $("#sAboutTitle").value, about_text: $("#sAboutText").value, about_image: aboutImg, instagram: $("#sIg").value.replace(/^@/, ""), default_bulk: JSON.stringify($("#sBulk").value.split(",").map((x) => x.split(":").map((n) => +n.trim())).filter(([q, p]) => q >= 2 && p > 0 && p <= 90).map(([qty, percent]) => ({ qty, percent }))), shipping_cost: Math.max(0, +$("#sShip").value || 0), pickup_address: $("#sPick").value.trim(), delivery_origin_ll: $("#sLL").value.trim(), delivery_tiers: JSON.stringify(tiersE.filter(([m]) => +m > 0).sort((a, b) => a[0] - b[0])) }), "Settings saved");
 
 // ---------- drawer ----------
 window.openDrawer = (html) => { $("#drawer").innerHTML = html; $("#drawer").classList.add("on"); $("#scrim").classList.add("on"); $("#drawer").scrollTop = 0; };
