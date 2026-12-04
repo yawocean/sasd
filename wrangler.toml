@@ -12,13 +12,15 @@ binding = "DB"
 database_name = "njr-store"
 database_id = "bde9b407-ac06-443e-b7b3-9e5117f66e0d"
 
-[[r2_buckets]]
-binding = "MEDIA"
-bucket_name = "njr-media"
+# Uncomment once R2 is enabled (photos are stored in D1 until then):
+# [[r2_buckets]]
+# binding = "MEDIA"
+# bucket_name = "njr-media"
 
 # Order + contact emails go to ADMIN_EMAIL (must be a verified address in Email Routing).
-[[send_email]]
-name = "ORDER_EMAIL"
+# Uncomment once Email Routing is set up:
+# [[send_email]]
+# name = "ORDER_EMAIL"
 
 [vars]
 ADMIN_EMAIL = ""   # e.g. you@gmail.com (verified destination in Email Routing)

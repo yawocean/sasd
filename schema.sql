@@ -40,3 +40,4 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
  ('about_image','/assets/img/stock.jpg'),
  ('instagram','northjerseyresells'),
  ('shipping_cost','10');
+CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, type TEXT, data BLOB);

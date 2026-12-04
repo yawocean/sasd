@@ -177,7 +177,11 @@ async function admin(req, env, path) {
     if (!/^image\/(jpeg|png|webp|gif)$/.test(type)) return bad("Images only");
     const len = +req.headers.get("content-length") || 0; if (len > 8e6) return bad("Image too large (8MB max)");
     const key = `${str(new URL(req.url).searchParams.get("folder"), 20).replace(/[^a-z]/g, "") || "misc"}/${uid()}.${type.split("/")[1]}`;
-    await env.MEDIA.put(key, req.body, { httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" } });
+    if (env.MEDIA) await env.MEDIA.put(key, req.body, { httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" } });
+    else { // fallback until R2 is enabled: store the (already resized) image in D1
+      const buf = await req.arrayBuffer(); if (buf.byteLength > 1.8e6) return bad("Image too large");
+      await env.DB.prepare("INSERT INTO media(key,type,data) VALUES(?,?,?)").bind(key, type, buf).run();
+    }
     return json({ url: "/media/" + key });
   }
   if (seg[0] === "products") {
@@ -271,7 +275,13 @@ export default {
     const url = new URL(req.url), path = url.pathname;
     try {
       if (path.startsWith("/media/")) {
-        const obj = await env.MEDIA.get(decodeURIComponent(path.slice(7)));
+        const k = decodeURIComponent(path.slice(7));
+        if (!env.MEDIA) {
+          const r = await env.DB.prepare("SELECT type,data FROM media WHERE key=?").bind(k).first();
+          if (!r) return new Response("Not found", { status: 404 });
+          return new Response(new Uint8Array(r.data), { headers: { "content-type": r.type, "cache-control": "public, max-age=31536000, immutable" } });
+        }
+        const obj = await env.MEDIA.get(k);
         if (!obj) return new Response("Not found", { status: 404 });
         const h = new Headers(); obj.writeHttpMetadata(h); h.set("etag", obj.httpEtag);
         return new Response(obj.body, { headers: h });
