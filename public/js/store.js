@@ -11,7 +11,11 @@ const lkey = (l) => l.id + "|" + (l.size || "") + "|" + (l.color || "");
 const hasCol = (p) => p && p.colors && p.colors.length > 0;
 const swStyle = (c) => (c.swatch ? `background:url('${esc(c.swatch)}') center/cover` : `background:${c.hex}`);
 const vlabel = (p, l) => [l.color, l.size ? fullSize(p, l.size) : ""].filter(Boolean).join(" · ");
-const avail = (p, size) => (sized(p) ? p.sizes[size] || 0 : p.quantity);
+// stock for a (size, color) pick; null = any. Color variants are stored as "Color||size" keys.
+const avail = (p, size = null, color = null) => {
+  if (!p.colors || !p.colors.length) return sized(p) ? (size ? p.sizes[size] || 0 : p.quantity) : p.quantity;
+  return Object.entries(p.sizes || {}).reduce((a, [k, n]) => { const [c, z] = k.split("||"); return a + ((!color || c === color) && (!size || z === size) ? n : 0); }, 0);
+};
 const WORD = { S: "Small", M: "Medium", L: "Large" };
 const sizeLabel = (p, z, sex = "m") => (p.size_type === "shoes" ? (sex === "w" ? `W ${+z + 1.5}` : `M ${z}`) : WORD[z] || z);
 const fullSize = (p, z) => (p.size_type === "shoes" ? `US M ${z} / W ${+z + 1.5}` : WORD[z] || z);
@@ -25,7 +29,7 @@ async function loadCatalog() {
   try { C = await (await fetch("/api/catalog")).json(); }
   catch { toast("Couldn't load the store — refresh to try again"); }
   loaded = true;
-  bag = bag.filter((l) => P(l.id) && (!sized(P(l.id)) || l.size) && (!hasCol(P(l.id)) || P(l.id).colors.some((c) => c.name === l.color))).map((l) => ({ ...l, qty: Math.min(l.qty, avail(P(l.id), l.size)) })).filter((l) => l.qty > 0);
+  bag = bag.filter((l) => P(l.id) && (!sized(P(l.id)) || l.size) && (!hasCol(P(l.id)) || P(l.id).colors.some((c) => c.name === l.color))).map((l) => ({ ...l, qty: Math.min(l.qty, avail(P(l.id), l.size, l.color)) })).filter((l) => l.qty > 0);
   saveBag();
   if (C.settings.instagram) $("#igLink").href = "https://instagram.com/" + encodeURIComponent(IG());
   route(); schedulePopup(); scheduleNudge();
@@ -80,7 +84,7 @@ const priceHTML = (p, big) => p.discount > 0
 function stockNote(p) {
   if (p.quantity < 1) return "Sold out";
   if (p.low_stock > 0 && p.quantity <= p.low_stock) return `Only ${p.quantity} left`;
-  if (sized(p)) { const n = SIZESETS[p.size_type].filter((z) => p.sizes[z] > 0).length; return `${n} size${n === 1 ? "" : "s"} available`; }
+  if (sized(p)) { const n = SIZESETS[p.size_type].filter((z) => avail(p, z) > 0).length; return `${n} size${n === 1 ? "" : "s"} available`; }
   return "In stock";
 }
 function card(p) {
@@ -197,7 +201,7 @@ function viewList(title, items, col) {
   const draw = () => {
     const q = $("#fq").value.toLowerCase().trim(), c = $("#fc")?.value || "", z = $("#fz")?.value || "", a = $("#fa").value, s = $("#fs").value;
     let r = items.filter((p) => (!q || (p.name + " " + p.description + " " + p.category).toLowerCase().includes(q)) && (!c || p.category === c)
-      && (!z || (p.sizes && p.sizes[z] > 0)) && (!a || (a === "in" ? p.quantity > 0 : a === "sale" ? p.discount > 0 : p.quantity < 1)));
+      && (!z || avail(p, z) > 0) && (!a || (a === "in" ? p.quantity > 0 : a === "sale" ? p.discount > 0 : p.quantity < 1)));
     r.sort({ new: (x, y) => (y.created_at > x.created_at ? 1 : -1), lo: (x, y) => price(x) - price(y), hi: (x, y) => price(y) - price(x), az: (x, y) => x.name.localeCompare(y.name) }[s]);
     $("#lg").innerHTML = r.length ? r.map(card).join("") : `<div style="grid-column:1/-1">${empty("Nothing matches. Try another search — or <a href='#/request' style='color:#fff;border-bottom:1px solid #555'>request it</a>.")}</div>`;
     $("#fn").textContent = r.length + (r.length === 1 ? " item" : " items");
@@ -235,11 +239,11 @@ function showImg(u) { const g = $("#gm"); if (g && u && !g.querySelector(`img[sr
 function drawBuy(p, out) {
   const needC = hasCol(p) && !sel.color, cur = hasCol(p) ? p.colors.find((c) => c.name === sel.color) : null;
   const colorBox = hasCol(p) ? `<div class="szhead"><span class="up mut">Color · <span style="color:#fff">${esc(sel.color || "Select")}</span></span></div>
-    <div class="colgrid">${p.colors.map((c, k) => `<button class="colsw ${sel.color === c.name ? "on" : ""}" data-k="${k}" title="${esc(c.name)}"><i style="${swStyle(c)}"></i><span>${esc(c.name)}</span></button>`).join("")}</div>` : "";
-  const z = sel.size, left = sized(p) ? (z ? avail(p, z) : 0) : p.quantity;
+    <div class="colgrid">${p.colors.map((c, k) => `<button class="colsw ${sel.color === c.name ? "on" : ""} ${avail(p, null, c.name) ? "" : "soldc"}" data-k="${k}" title="${esc(c.name)}${avail(p, null, c.name) ? "" : " — sold out"}"><i style="${swStyle(c)}"></i><span>${esc(c.name)}</span></button>`).join("")}</div>` : "";
+  const z = sel.size, left = sized(p) ? (z ? avail(p, z, sel.color) : 0) : avail(p, null, sel.color);
   const grid = sized(p) ? `
     <div class="szhead"><span class="up mut">Select size</span>${p.size_type === "shoes" ? `<div class="seg sm">${[["m", "Men"], ["w", "Women"]].map(([k, l]) => `<button class="${sel.sex === k ? "on" : ""}" onclick="sel.sex='${k}';LS.set('sex','${k}');drawBuy(P('${p.id}'),${out})">${l}</button>`).join("")}</div>` : ""}</div>
-    <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = p.sizes[s] || 0; return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
+    <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = avail(p, s, sel.color); return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
   const status = out ? `<span style="color:var(--err)">Sold out</span>` : sized(p) ? (z ? (left <= (p.low_stock || 0) ? `Only ${left} left in ${fullSize(p, z)}` : `In stock · ${fullSize(p, z)}`) : "Pick a size to see availability") : stockNote(p);
   $("#buybox").innerHTML = `<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
     ${colorBox}
@@ -250,7 +254,7 @@ function drawBuy(p, out) {
     const c = p.colors[+b.dataset.k];
     b.onmouseenter = () => c.image && showImg(c.image);
     b.onmouseleave = () => showImg((cur && cur.image) || pimg(p));
-    b.onclick = () => { sel.color = c.name; if (c.image) showImg(c.image); drawBuy(p, out); };
+    b.onclick = () => { if (!avail(p, null, c.name)) return toast(c.name + " is sold out"); sel.color = c.name; if (sel.size && !avail(p, sel.size, c.name)) sel.size = null; if (c.image) showImg(c.image); drawBuy(p, out); };
   });
   if (cur && cur.image) showImg(cur.image);
   window.pq = (d) => { const i = $("#pq"); i.value = Math.max(1, Math.min(left, (+i.value || 1) + d)); };
@@ -314,13 +318,13 @@ window.addToBag = (id, qty = 1, size = null, color = null) => {
   const p = P(id); qty = Math.max(1, qty | 0);
   if (sized(p) && !size) return toast("Pick a size first");
   if (hasCol(p) && !color) return toast("Pick a color first");
-  const max = avail(p, size), k0 = lkey({ id, size, color }), l = bag.find((x) => lkey(x) === k0), have = l ? l.qty : 0;
+  const max = avail(p, size, color), k0 = lkey({ id, size, color }), l = bag.find((x) => lkey(x) === k0), have = l ? l.qty : 0;
   if (have + qty > max) { toast(have >= max ? "You already have all available stock in your bag" : `Only ${max} available`); qty = max - have; if (qty < 1) return; }
   l ? (l.qty += qty) : bag.push({ id, size: size || null, color: color || null, qty });
   saveBag(); const b = $(".bagbtn"); b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump");
   openBag();
 };
-window.setQty = (k, d) => { const l = bag.find((x) => lkey(x) === k); if (!l) return; const max = avail(P(l.id), l.size); l.qty = Math.max(0, Math.min(max, l.qty + d)); if (d > 0 && l.qty === max) toast(`Only ${max} available`); if (!l.qty) bag = bag.filter((x) => x !== l); saveBag(); openBag(); };
+window.setQty = (k, d) => { const l = bag.find((x) => lkey(x) === k); if (!l) return; const max = avail(P(l.id), l.size, l.color); l.qty = Math.max(0, Math.min(max, l.qty + d)); if (d > 0 && l.qty === max) toast(`Only ${max} available`); if (!l.qty) bag = bag.filter((x) => x !== l); saveBag(); openBag(); };
 window.rmLine = (k) => { bag = bag.filter((x) => lkey(x) !== k); saveBag(); openBag(); };
 const fee = (ful) => (ful === "delivery" ? Number(C.settings.shipping_cost ?? 10) : 0);
 const sub = (lines) => lines.reduce((a, l) => a + price(P(l.id)) * l.qty, 0);
@@ -344,7 +348,7 @@ addEventListener("keydown", (e) => e.key === "Escape" && closeAll());
 
 // ---------- checkout ----------
 let co = null;
-window.buyNow = (id, qty, size, color) => { const p = P(id); if (sized(p) && !size) return toast("Pick a size first"); if (hasCol(p) && !color) return toast("Pick a color first"); qty = Math.max(1, Math.min(avail(p, size), qty | 0)); startCheckout([{ id, size: size || null, color: color || null, qty }], true); };
+window.buyNow = (id, qty, size, color) => { const p = P(id); if (sized(p) && !size) return toast("Pick a size first"); if (hasCol(p) && !color) return toast("Pick a color first"); qty = Math.max(1, Math.min(avail(p, size, color), qty | 0)); startCheckout([{ id, size: size || null, color: color || null, qty }], true); };
 window.checkout = () => startCheckout(bag.map((l) => ({ ...l })), false);
 function startCheckout(lines, direct) {
   if (!lines.length) return;

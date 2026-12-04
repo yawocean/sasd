@@ -255,3 +255,4 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .colsw span{font-size:11px;letter-spacing:.04em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .colsw:hover{border-color:#777}
 .colsw.on{border-color:#fff}.colsw.on i{border-color:#fff}
+.colsw.soldc{opacity:.35;cursor:not-allowed}.colsw.soldc span{text-decoration:line-through}

@@ -10,10 +10,11 @@ renderAll = function () { _ra2(); renderSales(); renderCodes(); renderPopups(); 
 renderProducts = function () {
   const q = $("#pSearch").value.toLowerCase();
   const rows = D.products.filter((p) => !q || (p.name + p.category + p.description).toLowerCase().includes(q));
+  const tot = (p, z) => Object.entries(p.sizes || {}).reduce((a, [k, n]) => a + ((k === z || k.endsWith("||" + z)) ? n : 0), 0);
   $("#pRows").innerHTML = rows.map((p) => {
     const low = p.quantity > 0 && p.low_stock > 0 && p.quantity <= p.low_stock;
-    const stock = sized(p)
-      ? `<div>${SIZESETS[p.size_type].map((z) => `<span class="sz ${p.sizes[z] ? "" : "z"}" title="${p.sizes[z] || 0} in stock">${z}${p.sizes[z] ? "·" + p.sizes[z] : ""}</span>`).join("")}</div><button class="btn ghost sm" style="margin-top:6px" onclick="editProduct('${p.id}')">Edit sizes</button>`
+    const stock = sized(p) || (p.colors || []).length
+      ? `<div>${sized(p) ? SIZESETS[p.size_type].map((z) => { const n = tot(p, z); return `<span class="sz ${n ? "" : "z"}" title="${n} in stock">${z}${n ? "·" + n : ""}</span>`; }).join("") : `<span class="sz">${p.quantity} total</span>`}</div>${(p.colors || []).length ? `<div class="mut" style="font-size:11px;margin-top:4px">${p.colors.length} colors</div>` : ""}<button class="btn ghost sm" style="margin-top:6px" onclick="editProduct('${p.id}')">Edit stock</button>`
       : `<div class="qty"><button onclick="stock('${p.id}',-1)">−</button><input type="number" min="0" value="${p.quantity}" onchange="stockSet('${p.id}',this.value)"><button onclick="stock('${p.id}',1)">+</button></div>`;
     return `<tr>
     <td><img class="th" src="${esc(p.images[0] || "")}" alt=""></td>
@@ -59,16 +60,29 @@ editProduct = function (id) {
       <button class="btn" style="margin-top:26px;width:100%">${id ? "Save changes" : "Publish listing"}</button>
     </form>`);
   let stype = p.size_type || "none"; const sz = { ...p.sizes };
+  const colors = (p.colors || []).map((c) => { const st = {}; Object.entries(p.sizes || {}).forEach(([k, n]) => { const [cn, z] = k.split("||"); if (cn === c.name && z !== undefined) st[z] = n; }); return { ...c, _st: st }; });
+  const zl = (z) => (stype === "shoes" ? `M ${z} / W ${+z + 1.5}` : { S: "Small", M: "Medium", L: "Large" }[z] || z);
+  const cell = (label, val, attrs) => `<div class="vcell ${+val ? "" : "out"}"><span>${label}</span><input type="number" min="0" value="${+val || 0}" ${attrs}><button type="button" class="oos" title="Mark sold out">${+val ? "Sold out" : "Out"}</button></div>`;
   const drawStock = () => {
-    $("#stockBox").innerHTML = stype === "none"
-      ? `<label>Quantity</label><div class="qty"><button type="button" onclick="const i=$('#pqty');i.value=Math.max(0,+i.value-1)">−</button><input id="pqty" name="quantity" type="number" min="0" value="${p.quantity}"><button type="button" onclick="const i=$('#pqty');i.value=+i.value+1">+</button></div>`
-      : `<p class="mut" style="font-size:12px;margin-top:10px">Stock per size${stype === "shoes" ? " (men's US — women's sizes are shown automatically, +1.5)" : ""}. Leave 0 for sizes you don't have.</p>
-         <div class="sizegrid">${SIZESETS[stype].map((z) => `<div><span>${stype === "shoes" ? `M ${z} / W ${+z + 1.5}` : { S: "Small", M: "Medium", L: "Large" }[z]}</span><input type="number" min="0" data-z="${z}" value="${sz[z] || 0}"></div>`).join("")}</div>`;
-    $$("#stockBox [data-z]").forEach((i) => (i.oninput = () => (sz[i.dataset.z] = +i.value || 0)));
+    const named = colors.filter((c) => c.name.trim());
+    if (named.length) {
+      const zs = SIZESETS[stype].length ? SIZESETS[stype] : [""];
+      $("#stockBox").innerHTML = `<p class="mut" style="font-size:12px;margin-top:10px">Stock per color${stype !== "none" ? " and size" : ""}. Tap “Sold out” to zero one out.</p>
+        ${named.map((c) => `<div class="vrow"><div class="vname"><i class="swp" style="${c.swatch ? `background:url('${esc(c.swatch)}') center/cover` : `background:${c.hex}`}"></i>${esc(c.name)}</div>
+          <div class="sizegrid">${zs.map((z) => cell(z ? zl(z) : "Qty", c._st[z], `data-c="${colors.indexOf(c)}" data-z="${z}"`)).join("")}</div></div>`).join("")}`;
+    } else if (stype === "none") {
+      $("#stockBox").innerHTML = `<label>Quantity</label><div class="qty"><button type="button" onclick="const i=$('#pqty');i.value=Math.max(0,+i.value-1)">−</button><input id="pqty" name="quantity" type="number" min="0" value="${p.quantity}"><button type="button" onclick="const i=$('#pqty');i.value=+i.value+1">+</button></div>`;
+    } else {
+      $("#stockBox").innerHTML = `<p class="mut" style="font-size:12px;margin-top:10px">Stock per size${stype === "shoes" ? " (men's US — women's shown automatically, +1.5)" : ""}. Tap “Sold out” to zero a size out.</p>
+        <div class="sizegrid">${SIZESETS[stype].map((z) => cell(zl(z), sz[z], `data-z="${z}"`)).join("")}</div>`;
+    }
+    const setV = (inp) => { const v = Math.max(0, +inp.value || 0); if (inp.dataset.c !== undefined) colors[inp.dataset.c]._st[inp.dataset.z] = v; else sz[inp.dataset.z] = v;
+      const cl = inp.closest(".vcell"); cl.classList.toggle("out", !v); cl.querySelector(".oos").textContent = v ? "Sold out" : "Out"; };
+    $$("#stockBox .vcell input").forEach((i) => (i.oninput = () => setV(i)));
+    $$("#stockBox .vcell .oos").forEach((b) => (b.onclick = () => { const i = b.parentNode.querySelector("input"); i.value = 0; setV(i); }));
   };
   $$("#stype button").forEach((b) => (b.onclick = () => { stype = b.dataset.k; $$("#stype button").forEach((x) => x.classList.toggle("on", x === b)); drawStock(); }));
   drawStock(); renderImgs();
-  const colors = (p.colors || []).map((c) => ({ ...c }));
   const sw = (c) => c.swatch ? `background:url('${esc(c.swatch)}') center/cover` : `background:${c.hex || "#888"}`;
   const drawCols = () => {
     $("#colBox").innerHTML = colors.map((c, i) => `<div class="colrow">
@@ -80,11 +94,12 @@ editProduct = function (id) {
       <button type="button" class="btn danger sm" data-rm="${i}">×</button></div>`).join("") || `<p class="mut" style="font-size:12px">No colors — listing is one style.</p>`;
     $$("#colBox [data-k]").forEach((el) => (el.oninput = () => { colors[el.dataset.i][el.dataset.k] = el.value; if (el.dataset.k === "hex") { colors[el.dataset.i].swatch = ""; el.closest(".colrow").querySelector(".swp").style.cssText = sw(colors[el.dataset.i]); } }));
     $$("#colBox [data-pk]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openPicker(b, colors[b.dataset.pk].hex, (hx) => { const c = colors[b.dataset.pk]; c.hex = hx; c.swatch = ""; b.style.background = hx; b.closest(".colrow").querySelector(".swp").style.cssText = sw(c); }); }));
-    $$("#colBox [data-rm]").forEach((b) => (b.onclick = () => { colors.splice(+b.dataset.rm, 1); drawCols(); }));
+    $$("#colBox [data-rm]").forEach((b) => (b.onclick = () => { colors.splice(+b.dataset.rm, 1); drawCols(); drawStock(); }));
+    $$("#colBox [data-k=name]").forEach((el) => (el.onchange = drawStock));
     $$("#colBox [data-sw]").forEach((el) => (el.onchange = async () => { try { toast("Uploading…"); colors[el.dataset.sw].swatch = await swatchUpload(el.files[0]); drawCols(); } catch (e) { toast(e.message); } }));
     $$("#colBox [data-im]").forEach((el) => (el.onchange = async () => { try { toast("Uploading…"); const u = await upload(el.files[0], "products"); colors[el.dataset.im].image = u; if (!imgs.includes(u)) { imgs.push(u); renderImgs(); } drawCols(); } catch (e) { toast(e.message); } }));
   };
-  $("#addCol").onclick = () => { colors.push({ name: "", hex: "#888888", swatch: "", image: "" }); drawCols(); $$("#colBox [data-k=name]").pop()?.focus(); };
+  $("#addCol").onclick = () => { colors.push({ name: "", hex: "#888888", swatch: "", image: "", _st: {} }); drawCols(); drawStock(); $$("#colBox [data-k=name]").pop()?.focus(); };
   drawCols();
   $("#pImgUp").onchange = async (e) => {
     const files = [...e.target.files]; e.target.value = "";
@@ -96,7 +111,8 @@ editProduct = function (id) {
     await run(() => post("/api/admin/products", { id, name: f.get("name"), description: f.get("description"), price: f.get("price"), discount: f.get("discount"),
       quantity: f.get("quantity") ?? 0, category: f.get("category"), size_type: stype, sizes: sz,
       keep_when_sold_out: f.get("keep_when_sold_out") === "1", low_stock: f.get("low_stock"),
-      featured: !!f.get("featured"), new_arrival: !!f.get("new_arrival"), active: !!f.get("active"), collections: f.getAll("col"), images: imgs, colors: colors.filter((c) => c.name.trim()) }), "Listing saved");
+      featured: !!f.get("featured"), new_arrival: !!f.get("new_arrival"), active: !!f.get("active"), collections: f.getAll("col"), images: imgs, colors: colors.filter((c) => c.name.trim()).map(({ _st, ...c }) => c),
+      vstock: Object.fromEntries(colors.filter((c) => c.name.trim()).flatMap((c) => (SIZESETS[stype].length ? SIZESETS[stype] : [""]).map((z) => [c.name.trim() + "||" + z, c._st[z] || 0]))) }), "Listing saved");
     closeDrawer();
   };
 };

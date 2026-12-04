@@ -125,11 +125,16 @@ async function placeOrder(req, env, ctx) {
     let pc = []; try { pc = JSON.parse(p.colors || "[]"); } catch {}
     if (pc.length) { if (!i.color || !pc.some((c) => c.name === i.color)) return bad(`Pick a color for ${p.name}`, 409); } else i.color = null;
     const label = p.name + (i.size ? ` (${i.size})` : "");
-    if (p.size_type && p.size_type !== "none") {
-      if (!i.size || !(p.id + "|" + i.size in sizeQty)) return bad(`Pick a size for ${p.name}`, 409);
-      need[p.id + "|" + i.size] = (need[p.id + "|" + i.size] || 0) + i.qty;
-      if (sizeQty[p.id + "|" + i.size] < need[p.id + "|" + i.size]) return bad(sizeQty[p.id + "|" + i.size] ? `${label} only has ${sizeQty[p.id + "|" + i.size]} left` : `${label} is sold out`, 409);
-    } else i.size = null;
+    const isSized = p.size_type && p.size_type !== "none";
+    if (isSized && !i.size) return bad(`Pick a size for ${p.name}`, 409);
+    if (!isSized) i.size = null;
+    i.vkey = i.color ? i.color + "||" + (i.size || "") : i.size;
+    if (i.vkey) {
+      const vq = p.id + "|" + i.vkey, lbl = p.name + " (" + [i.color, i.size].filter(Boolean).join(", ") + ")";
+      if (!(vq in sizeQty)) return bad(`${lbl} isn't available`, 409);
+      need[vq] = (need[vq] || 0) + i.qty;
+      if (sizeQty[vq] < need[vq]) return bad(sizeQty[vq] ? `${lbl} only has ${sizeQty[vq]} left` : `${lbl} is sold out`, 409);
+    }
     need[p.id] = (need[p.id] || 0) + i.qty;
     if (p.quantity < need[p.id]) return bad(p.quantity ? `${p.name} only has ${p.quantity} left` : `${p.name} is sold out`, 409);
     i.price = salePrice(p); subtotal += i.price * i.qty;
@@ -153,7 +158,7 @@ async function placeOrder(req, env, ctx) {
     stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size,color) VALUES(?,?,?,?,?,?,?,?,?,?)")
       .bind(uid(), orderId, p.id, p.name, img[p.id] || null, i.price, i.qty, i.price * i.qty, i.size, i.color));
     stmts.push(env.DB.prepare("UPDATE products SET quantity=quantity-?, updated_at=datetime('now') WHERE id=?").bind(i.qty, p.id));
-    if (i.size) stmts.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity-? WHERE product_id=? AND size=?").bind(i.qty, p.id, i.size));
+    if (i.vkey) stmts.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity-? WHERE product_id=? AND size=?").bind(i.qty, p.id, i.vkey));
   }
   if (dc.code) stmts.push(env.DB.prepare("UPDATE discount_codes SET uses=uses+1 WHERE code=?").bind(dc.code));
   stmts.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES('order placed',?)").bind(code));
@@ -238,10 +243,14 @@ async function admin(req, env, path) {
       const exists = await env.DB.prepare("SELECT 1 FROM products WHERE id=?").bind(pid).first();
       const stype = ["none", "shoes", "apparel"].includes(body.size_type) ? body.size_type : "none";
       const SIZES = { shoes: ["8", "8.5", "9", "9.5", "10", "10.5", "11"], apparel: ["S", "M", "L"], none: [] }[stype];
-      const sizeRows = SIZES.map((z) => [z, Math.max(0, parseInt(body.sizes?.[z]) || 0)]);
-      const q2 = stype === "none" ? qty : sizeRows.reduce((a, [, n]) => a + n, 0);
       const med = (u) => { u = str(u, 500); return u.startsWith("/media/") ? u : ""; };
-      const colors = JSON.stringify((Array.isArray(body.colors) ? body.colors : []).slice(0, 24).map((c) => ({ name: str(c?.name, 40), hex: /^#[0-9a-f]{6}$/i.test(c?.hex) ? c.hex : "#888888", swatch: med(c?.swatch), image: med(c?.image) })).filter((c) => c.name));
+      const colArr = (Array.isArray(body.colors) ? body.colors : []).slice(0, 24).map((c) => ({ name: str(c?.name, 40), hex: /^#[0-9a-f]{6}$/i.test(c?.hex) ? c.hex : "#888888", swatch: med(c?.swatch), image: med(c?.image) })).filter((c) => c.name);
+      const colors = JSON.stringify(colArr);
+      const n0 = (v) => Math.max(0, parseInt(v) || 0);
+      const sizeRows = colArr.length
+        ? colArr.flatMap((c) => (SIZES.length ? SIZES : [""]).map((z) => { const k = c.name + "||" + z; return [k, n0(body.vstock?.[k])]; }))
+        : SIZES.map((z) => [z, n0(body.sizes?.[z])]);
+      const q2 = stype === "none" && !colArr.length ? qty : sizeRows.reduce((a, [, n]) => a + n, 0);
       const vals = [name, str(body.description, 5000), price, q2, str(body.category, 80), body.featured ? 1 : 0, body.new_arrival ? 1 : 0, body.active === false ? 0 : 1,
         Math.min(100, Math.max(0, Number(body.discount) || 0)), stype, body.keep_when_sold_out === false ? 0 : 1, Math.max(0, parseInt(body.low_stock ?? 2) || 0), colors];
       const st = [exists
@@ -258,9 +267,9 @@ async function admin(req, env, path) {
       return json({ id: pid });
     }
     if (id && seg[2] === "stock" && m === "POST") {
-      const st0 = await env.DB.prepare("SELECT size_type FROM products WHERE id=?").bind(id).first();
-      if (st0 && st0.size_type && st0.size_type !== "none") {
-        const z = str(body.size, 10); if (!z) return bad("This listing has sizes — edit stock per size");
+      const st0 = await env.DB.prepare("SELECT COUNT(*) n FROM product_sizes WHERE product_id=?").bind(id).first();
+      if (st0 && st0.n > 0) {
+        const z = str(body.size, 60); if (!z) return bad("This listing has sizes/colors — edit stock per variant");
         if (body.set !== undefined) await env.DB.prepare("UPDATE product_sizes SET quantity=MAX(0,?) WHERE product_id=? AND size=?").bind(parseInt(body.set) || 0, id, z).run();
         else await env.DB.prepare("UPDATE product_sizes SET quantity=MAX(0,quantity+?) WHERE product_id=? AND size=?").bind(parseInt(body.delta) || 0, id, z).run();
         await env.DB.prepare("UPDATE products SET quantity=(SELECT COALESCE(SUM(quantity),0) FROM product_sizes WHERE product_id=?),updated_at=datetime('now') WHERE id=?").bind(id, id).run();
@@ -322,7 +331,7 @@ async function admin(req, env, path) {
     if (s === "cancelled" && o.status !== "cancelled") // give stock back exactly once
       st.push(env.DB.prepare("UPDATE products SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=products.id) WHERE id IN (SELECT product_id FROM order_items WHERE order_id=?)").bind(seg[1], seg[1]));
     if (s === "cancelled" && o.status !== "cancelled")
-      st.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND size=product_sizes.size) WHERE EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND size=product_sizes.size)").bind(seg[1], seg[1]));
+      st.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND (CASE WHEN color IS NOT NULL THEN color||'||'||COALESCE(size,'') ELSE size END)=product_sizes.size) WHERE EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND (CASE WHEN color IS NOT NULL THEN color||'||'||COALESCE(size,'') ELSE size END)=product_sizes.size)").bind(seg[1], seg[1]));
     st.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("order → " + s, o.confirmation_code));
     await env.DB.batch(st);
     return json({ ok: true });
