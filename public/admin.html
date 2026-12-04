@@ -83,6 +83,16 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
 .seg button{padding:8px 14px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--mut)}
 .seg button.on{background:#fff;color:#000}
 @media(max-width:820px){.taskadd{grid-template-columns:1fr 1fr}.taskadd input[name=title]{grid-column:1/-1}}
+.form-card{border:1px solid var(--line);padding:22px;background:var(--bg2)}
+.sizegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:8px}
+.sizegrid div{border:1px solid var(--line);padding:8px}
+.sizegrid div span{display:block;font-size:11px;color:var(--mut);margin-bottom:4px}
+.sizegrid input{padding:6px 8px}
+.sz{display:inline-block;font-size:11px;border:1px solid var(--line2);padding:2px 6px;margin:2px;color:#ccc}
+.sz.z{color:var(--mut2);border-color:var(--line)}
+.req{border:1px solid var(--line);padding:18px;margin-bottom:10px;background:var(--bg2)}
+.req p{white-space:pre-wrap;margin:10px 0;line-height:1.6}
+.pucard{border:1px solid var(--line);padding:18px;background:var(--bg2)}
 </style>
 </head>
 <body>
@@ -106,9 +116,12 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
     <button data-p="board">Order board</button>
     <button data-p="customers">Customers</button>
     <button data-p="tasks">Tasks</button>
+    <button data-p="requests">Custom requests <span id="reqBadge" class="mut"></span></button>
     <div class="up mut" style="font-size:9px;margin:14px 12px 4px">Store</div>
     <button data-p="orders">All orders</button>
     <button data-p="collections">Collections</button>
+    <button data-p="discounts">Discounts</button>
+    <button data-p="popups">Popups</button>
     <button data-p="testimonials">Testimonials</button>
     <button data-p="settings">Settings</button>
     <div class="foot"><a class="btn ghost sm" href="/" target="_blank">View store</a><button class="btn ghost sm" id="logout">Log out</button></div>
@@ -145,6 +158,37 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
       <div class="head"><h2>Tasks</h2></div>
       <form id="tkForm" class="taskadd"><input name="title" placeholder="New task — e.g. Ship NJR-7K92PX, list new Jordans…" required><input name="due" type="date"><select name="priority"><option value="normal">Normal</option><option value="high">High</option><option value="low">Low</option></select><input name="order_code" placeholder="Order code (optional)"><button class="btn">Add</button></form>
       <div id="tkList"></div>
+    </section>
+
+    <section class="panel" id="p-requests">
+      <div class="head"><h2>Custom requests</h2><select id="rqFilter" style="width:auto"><option value="">All</option><option>new</option><option>sourcing</option><option>quoted</option><option>done</option><option>declined</option></select></div>
+      <div id="rqList"></div>
+    </section>
+
+    <section class="panel" id="p-discounts">
+      <div class="head"><h2>Discounts</h2></div>
+      <div class="form-card">
+        <div class="up mut" style="margin-bottom:6px">Discount code</div>
+        <form id="dcForm" class="g3" style="align-items:end">
+          <div><label>Code</label><input name="code" placeholder="NJ10" required style="text-transform:uppercase"></div>
+          <div><label>Type</label><select name="type"><option value="percent">% off</option><option value="fixed">$ off</option></select></div>
+          <div><label>Value</label><input name="value" type="number" min="0" step="0.01" required></div>
+          <div><label>Min order ($)</label><input name="min_subtotal" type="number" min="0" step="0.01" placeholder="0"></div>
+          <div><label>Max uses</label><input name="max_uses" type="number" min="0" placeholder="Unlimited"></div>
+          <div><label>Expires</label><input name="expires" type="date"></div>
+          <div style="grid-column:1/-1"><button class="btn">Save code</button></div>
+        </form>
+      </div>
+      <div class="tbl" style="margin-top:20px"><table><thead><tr><th>Code</th><th>Discount</th><th>Min</th><th>Used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody id="dcRows"></tbody></table></div>
+      <div class="up mut" style="margin:40px 0 10px">Items on sale</div>
+      <p class="mut" style="font-size:13px;margin-bottom:12px">Set a sale % on any listing below (or in its edit screen). The store shows the old price crossed out.</p>
+      <div class="tbl"><table><thead><tr><th></th><th>Listing</th><th>Price</th><th>Sale %</th><th>Sale price</th></tr></thead><tbody id="saleRows"></tbody></table></div>
+    </section>
+
+    <section class="panel" id="p-popups">
+      <div class="head"><h2>Popups</h2><button class="btn" onclick="editPopup()">+ New popup</button></div>
+      <p class="mut" style="font-size:13px;margin-bottom:18px">One active popup shows to each visitor once per visit. Turn one on to replace the others.</p>
+      <div class="tgrid" id="puGrid"></div>
     </section>
 
     <section class="panel" id="p-orders">
@@ -184,5 +228,6 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
 <script src="/js/common.js"></script>
 <script src="/js/admin.js"></script>
 <script src="/js/crm.js"></script>
+<script src="/js/admin2.js"></script>
 </body>
 </html>

@@ -58,22 +58,40 @@ async function sendMail(env, subject, html, replyTo) {
   await env.ORDER_EMAIL.send(new EmailMessage(env.MAIL_FROM, env.ADMIN_EMAIL, raw));
 }
 
+const salePrice = (p) => Math.round(p.price * (1 - Math.min(100, Math.max(0, p.discount || 0)) / 100) * 100) / 100;
+
 async function catalog(env, admin) {
-  const where = admin ? "" : "WHERE active=1";
-  const [p, im, pc, c, t, s] = await env.DB.batch([
+  // public: hide inactive, and hide sold-out listings unless "keep listed when sold out" is on
+  const where = admin ? "" : "WHERE active=1 AND (quantity>0 OR keep_when_sold_out=1)";
+  const [p, im, pc, c, t, s, sz, pu] = await env.DB.batch([
     env.DB.prepare(`SELECT * FROM products ${where} ORDER BY created_at DESC`),
     env.DB.prepare("SELECT * FROM product_images ORDER BY display_order"),
     env.DB.prepare("SELECT * FROM product_collections"),
-    env.DB.prepare(`SELECT * FROM collections ${where} ORDER BY display_order, created_at`),
-    env.DB.prepare(`SELECT * FROM testimonials ${where} ORDER BY display_order, created_at`),
+    env.DB.prepare(`SELECT * FROM collections ${admin ? "" : "WHERE active=1"} ORDER BY display_order, created_at`),
+    env.DB.prepare(`SELECT * FROM testimonials ${admin ? "" : "WHERE active=1"} ORDER BY display_order, created_at`),
     env.DB.prepare("SELECT * FROM settings"),
+    env.DB.prepare("SELECT * FROM product_sizes"),
+    env.DB.prepare(`SELECT * FROM popups ${admin ? "" : "WHERE active=1"} ORDER BY created_at DESC`),
   ]);
-  const imgs = {}, cols = {};
+  const imgs = {}, cols = {}, sizes = {};
   im.results.forEach((r) => (imgs[r.product_id] ||= []).push(r.image_url));
   pc.results.forEach((r) => (cols[r.product_id] ||= []).push(r.collection_id));
-  const products = p.results.map((r) => ({ ...r, images: imgs[r.id] || [], collections: cols[r.id] || [] }));
+  sz.results.forEach((r) => ((sizes[r.product_id] ||= {})[r.size] = r.quantity));
+  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {} }));
   const collections = c.results.map((r) => ({ ...r, count: products.filter((x) => x.active && x.collections.includes(r.id)).length }));
-  return { products, collections, testimonials: t.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
+  return { products, collections, testimonials: t.results, popups: pu.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
+}
+
+// Returns {code, discount} or {error}
+async function evalCode(env, raw, subtotal) {
+  const code = str(raw, 40).toUpperCase(); if (!code) return { code: null, discount: 0 };
+  const d = await env.DB.prepare("SELECT * FROM discount_codes WHERE code=?").bind(code).first();
+  if (!d || !d.active) return { error: "That code isn't valid" };
+  if (d.expires && d.expires < new Date().toISOString().slice(0, 10)) return { error: "That code has expired" };
+  if (d.max_uses && d.uses >= d.max_uses) return { error: "That code has been fully used" };
+  if (subtotal < (d.min_subtotal || 0)) return { error: `Code needs a $${d.min_subtotal} minimum` };
+  const disc = d.type === "fixed" ? Math.min(subtotal, d.value) : subtotal * Math.min(100, d.value) / 100;
+  return { code, discount: Math.round(disc * 100) / 100, label: d.type === "fixed" ? `$${d.value} off` : `${d.value}% off` };
 }
 
 async function placeOrder(req, env, ctx) {
@@ -81,44 +99,61 @@ async function placeOrder(req, env, ctx) {
   const b = await req.json().catch(() => null); if (!b) return bad("Bad request");
   const key = str(b.key, 64), name = str(b.customer?.name, 120), email = str(b.customer?.email, 200).toLowerCase();
   const ful = str(b.customer?.fulfillment, 20), ship = str(b.customer?.shipping, 600), notes = str(b.customer?.notes, 1000);
-  // Duplicate submission → return the existing order.
   const dup = key && await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
   if (dup) return json({ code: dup.confirmation_code, duplicate: true });
   if (!key || !name) return bad("Name is required");
   if (!isEmail(email)) return bad("A valid email is required");
-  if (!["shipping", "pickup", "delivery"].includes(ful)) return bad("Choose shipping, pickup or delivery");
-  if (ful !== "pickup" && ship.length < 5) return bad("Address is required");
-  const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), qty: parseInt(i.qty) })) : [];
+  if (!["delivery", "pickup", "meetup", "shipping"].includes(ful)) return bad("Choose delivery, pickup or meetup");
+  if (ship.length < 3) return bad(ful === "meetup" ? "Add a meetup spot" : "Address is required");
+  const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), size: i.size ? str(i.size, 10) : null, qty: parseInt(i.qty) })) : [];
   if (!items.length || items.some((i) => !(i.qty > 0 && i.qty <= 99))) return bad("Your bag is empty");
   if (!(await rateLimit(env, "order:" + ip, 5, 600))) return bad("Too many orders — try again in a few minutes", 429);
 
-  const rows = await env.DB.prepare(`SELECT * FROM products WHERE id IN (${items.map(() => "?").join(",")})`).bind(...items.map((i) => i.id)).all();
+  const ids = [...new Set(items.map((i) => i.id))];
+  const [rows, szr, firstImg] = await env.DB.batch([
+    env.DB.prepare(`SELECT * FROM products WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids),
+    env.DB.prepare(`SELECT * FROM product_sizes WHERE product_id IN (${ids.map(() => "?").join(",")})`).bind(...ids),
+    env.DB.prepare(`SELECT product_id, image_url FROM product_images WHERE display_order=(SELECT MIN(display_order) FROM product_images x WHERE x.product_id=product_images.product_id)`),
+  ]);
   const map = Object.fromEntries(rows.results.map((r) => [r.id, r]));
-  let subtotal = 0;
+  const sizeQty = {}; szr.results.forEach((r) => (sizeQty[r.product_id + "|" + r.size] = r.quantity));
+  const img = Object.fromEntries(firstImg.results.map((r) => [r.product_id, r.image_url]));
+  let subtotal = 0; const need = {};
   for (const i of items) {
     const p = map[i.id];
     if (!p || !p.active) return bad("An item in your bag is no longer available", 409);
-    if (p.quantity < i.qty) return bad(p.quantity ? `${p.name} only has ${p.quantity} left` : `${p.name} is sold out`, 409);
-    subtotal += p.price * i.qty;
+    const label = p.name + (i.size ? ` (${i.size})` : "");
+    if (p.size_type && p.size_type !== "none") {
+      if (!i.size || !(p.id + "|" + i.size in sizeQty)) return bad(`Pick a size for ${p.name}`, 409);
+      need[p.id + "|" + i.size] = (need[p.id + "|" + i.size] || 0) + i.qty;
+      if (sizeQty[p.id + "|" + i.size] < need[p.id + "|" + i.size]) return bad(sizeQty[p.id + "|" + i.size] ? `${label} only has ${sizeQty[p.id + "|" + i.size]} left` : `${label} is sold out`, 409);
+    } else i.size = null;
+    need[p.id] = (need[p.id] || 0) + i.qty;
+    if (p.quantity < need[p.id]) return bad(p.quantity ? `${p.name} only has ${p.quantity} left` : `${p.name} is sold out`, 409);
+    i.price = salePrice(p); subtotal += i.price * i.qty;
   }
+  subtotal = Math.round(subtotal * 100) / 100;
+  const dc = await evalCode(env, b.discount_code, subtotal);
+  if (dc.error) return bad(dc.error, 409);
   const setting = await env.DB.prepare("SELECT value FROM settings WHERE key='shipping_cost'").first();
-  const shipCost = ful === "shipping" ? Number(setting?.value ?? 10) : 0;
+  const shipCost = ful === "shipping" || ful === "delivery" ? Number(setting?.value ?? 10) : 0;
+  const total = Math.round((subtotal - dc.discount + shipCost) * 100) / 100;
   const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const code = "NJR-" + [...crypto.getRandomValues(new Uint8Array(6))].map((x) => A[x % 32]).join("");
   const orderId = uid();
-  const firstImg = await env.DB.prepare(`SELECT product_id, image_url FROM product_images WHERE display_order=(SELECT MIN(display_order) FROM product_images x WHERE x.product_id=product_images.product_id)`).all();
-  const img = Object.fromEntries(firstImg.results.map((r) => [r.product_id, r.image_url]));
-  // One transaction: stock decrements hit CHECK(quantity>=0), so a race that would oversell rolls everything back.
+  // One transaction: CHECK(quantity>=0) on products and product_sizes makes any oversell roll everything back.
   const stmts = [
-    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, subtotal + shipCost),
+    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount),
   ];
   for (const i of items) {
     const p = map[i.id];
-    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal) VALUES(?,?,?,?,?,?,?,?)")
-      .bind(uid(), orderId, p.id, p.name, img[p.id] || null, p.price, i.qty, p.price * i.qty));
+    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size) VALUES(?,?,?,?,?,?,?,?,?)")
+      .bind(uid(), orderId, p.id, p.name, img[p.id] || null, i.price, i.qty, i.price * i.qty, i.size));
     stmts.push(env.DB.prepare("UPDATE products SET quantity=quantity-?, updated_at=datetime('now') WHERE id=?").bind(i.qty, p.id));
+    if (i.size) stmts.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity-? WHERE product_id=? AND size=?").bind(i.qty, p.id, i.size));
   }
+  if (dc.code) stmts.push(env.DB.prepare("UPDATE discount_codes SET uses=uses+1 WHERE code=?").bind(dc.code));
   stmts.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES('order placed',?)").bind(code));
   try { await env.DB.batch(stmts); }
   catch (e) {
@@ -127,14 +162,14 @@ async function placeOrder(req, env, ctx) {
     return bad("Some items just sold out — please review your bag", 409);
   }
   const origin = new URL(req.url).origin;
-  const lines = items.map((i) => { const p = map[i.id], u = img[p.id] ? origin + img[p.id] : ""; return `<tr><td>${u ? `<img src="${u}" width="64">` : ""}</td><td>${esc(p.name)}${u ? `<br><a href="${u}">image</a>` : ""}</td><td>$${p.price.toFixed(2)}</td><td>×${i.qty}</td><td>$${(p.price * i.qty).toFixed(2)}</td></tr>`; }).join("");
-  ctx.waitUntil(sendMail(env, `New order ${code} — $${(subtotal + shipCost).toFixed(2)}`,
+  const lines = items.map((i) => { const p = map[i.id], u = img[p.id] ? origin + img[p.id] : ""; return `<tr><td>${u ? `<img src="${u}" width="64">` : ""}</td><td>${esc(p.name)}${i.size ? ` — size ${esc(i.size)}` : ""}${u ? `<br><a href="${u}">image</a>` : ""}</td><td>$${i.price.toFixed(2)}</td><td>×${i.qty}</td><td>$${(i.price * i.qty).toFixed(2)}</td></tr>`; }).join("");
+  ctx.waitUntil(sendMail(env, `New order ${code} — $${total.toFixed(2)}`,
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
      <p>${esc(name)} · ${esc(email)}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
      <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
-     <p>Subtotal $${subtotal.toFixed(2)}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${(subtotal + shipCost).toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
-  return json({ code, subtotal, shipping: shipCost, total: subtotal + shipCost,
-    items: items.map((i) => ({ name: map[i.id].name, qty: i.qty, price: map[i.id].price, image: img[i.id] || null })) });
+     <p>Subtotal $${subtotal.toFixed(2)}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
+  return json({ code, subtotal, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
+    items: items.map((i) => ({ name: map[i.id].name, size: i.size, qty: i.qty, price: i.price, image: img[i.id] || null })) });
 }
 
 async function admin(req, env, path) {
@@ -164,7 +199,7 @@ async function admin(req, env, path) {
   if (path === "/api/admin/me") return json({ ok: true });
   if (path === "/api/admin/data") {
     const cat = await catalog(env, true);
-    const [o, oi, lg, msg, on, cu, tk] = await env.DB.batch([
+    const [o, oi, lg, msg, on, cu, tk, dcs, crq] = await env.DB.batch([
       env.DB.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 1000"),
       env.DB.prepare("SELECT * FROM order_items"),
       env.DB.prepare("SELECT * FROM activity_log ORDER BY id DESC LIMIT 60"),
@@ -172,9 +207,11 @@ async function admin(req, env, path) {
       env.DB.prepare("SELECT * FROM order_notes ORDER BY created_at"),
       env.DB.prepare("SELECT * FROM customers"),
       env.DB.prepare("SELECT * FROM tasks ORDER BY done, COALESCE(due,'9999'), created_at DESC"),
+      env.DB.prepare("SELECT * FROM discount_codes ORDER BY created_at DESC"),
+      env.DB.prepare("SELECT * FROM custom_requests ORDER BY created_at DESC LIMIT 300"),
     ]);
     const its = {}, nts = {}; oi.results.forEach((r) => (its[r.order_id] ||= []).push(r)); on.results.forEach((r) => (nts[r.order_id] ||= []).push(r));
-    return json({ ...cat, orders: o.results.map((r) => ({ ...r, items: its[r.id] || [], notes_log: nts[r.id] || [] })), log: lg.results, messages: msg.results, customers: cu.results, tasks: tk.results });
+    return json({ ...cat, orders: o.results.map((r) => ({ ...r, items: its[r.id] || [], notes_log: nts[r.id] || [] })), log: lg.results, messages: msg.results, customers: cu.results, tasks: tk.results, codes: dcs.results, requests: crq.results });
   }
   if (path === "/api/admin/upload" && m === "POST") {
     const type = req.headers.get("content-type") || "";
@@ -197,10 +234,17 @@ async function admin(req, env, path) {
       const images = (Array.isArray(body.images) ? body.images : []).map((u) => str(u, 500)).filter((u) => u.startsWith("/media/") || u.startsWith("/assets/")).slice(0, 20);
       const cols = (Array.isArray(body.collections) ? body.collections : []).map((c) => str(c, 64)).slice(0, 50);
       const exists = await env.DB.prepare("SELECT 1 FROM products WHERE id=?").bind(pid).first();
-      const vals = [name, str(body.description, 5000), price, qty, str(body.category, 80), body.featured ? 1 : 0, body.new_arrival ? 1 : 0, body.active === false ? 0 : 1];
+      const stype = ["none", "shoes", "apparel"].includes(body.size_type) ? body.size_type : "none";
+      const SIZES = { shoes: ["8", "8.5", "9", "9.5", "10", "10.5", "11"], apparel: ["S", "M", "L"], none: [] }[stype];
+      const sizeRows = SIZES.map((z) => [z, Math.max(0, parseInt(body.sizes?.[z]) || 0)]);
+      const q2 = stype === "none" ? qty : sizeRows.reduce((a, [, n]) => a + n, 0);
+      const vals = [name, str(body.description, 5000), price, q2, str(body.category, 80), body.featured ? 1 : 0, body.new_arrival ? 1 : 0, body.active === false ? 0 : 1,
+        Math.min(100, Math.max(0, Number(body.discount) || 0)), stype, body.keep_when_sold_out === false ? 0 : 1, Math.max(0, parseInt(body.low_stock ?? 2) || 0)];
       const st = [exists
-        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
-        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,id) VALUES(?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
+        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,discount=?,size_type=?,keep_when_sold_out=?,low_stock=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
+        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,discount,size_type,keep_when_sold_out,low_stock,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
+        env.DB.prepare("DELETE FROM product_sizes WHERE product_id=?").bind(pid),
+        ...sizeRows.map(([z, n]) => env.DB.prepare("INSERT INTO product_sizes VALUES(?,?,?)").bind(pid, z, n)),
         env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(pid),
         env.DB.prepare("DELETE FROM product_collections WHERE product_id=?").bind(pid),
         ...images.map((u, i) => env.DB.prepare("INSERT INTO product_images VALUES(?,?,?,?)").bind(uid(), pid, u, i)),
@@ -210,6 +254,16 @@ async function admin(req, env, path) {
       return json({ id: pid });
     }
     if (id && seg[2] === "stock" && m === "POST") {
+      const st0 = await env.DB.prepare("SELECT size_type FROM products WHERE id=?").bind(id).first();
+      if (st0 && st0.size_type && st0.size_type !== "none") {
+        const z = str(body.size, 10); if (!z) return bad("This listing has sizes — edit stock per size");
+        if (body.set !== undefined) await env.DB.prepare("UPDATE product_sizes SET quantity=MAX(0,?) WHERE product_id=? AND size=?").bind(parseInt(body.set) || 0, id, z).run();
+        else await env.DB.prepare("UPDATE product_sizes SET quantity=MAX(0,quantity+?) WHERE product_id=? AND size=?").bind(parseInt(body.delta) || 0, id, z).run();
+        await env.DB.prepare("UPDATE products SET quantity=(SELECT COALESCE(SUM(quantity),0) FROM product_sizes WHERE product_id=?),updated_at=datetime('now') WHERE id=?").bind(id, id).run();
+        const r = await env.DB.prepare("SELECT name,quantity FROM products WHERE id=?").bind(id).first();
+        await log(env, `stock ${z} updated`, r?.name);
+        return json({ quantity: r?.quantity ?? 0 });
+      }
       if (body.set !== undefined) await env.DB.prepare("UPDATE products SET quantity=MAX(0,?),updated_at=datetime('now') WHERE id=?").bind(parseInt(body.set) || 0, id).run();
       else await env.DB.prepare("UPDATE products SET quantity=MAX(0,quantity+?),updated_at=datetime('now') WHERE id=?").bind(parseInt(body.delta) || 0, id).run();
       const r = await env.DB.prepare("SELECT name,quantity FROM products WHERE id=?").bind(id).first();
@@ -217,7 +271,9 @@ async function admin(req, env, path) {
       return json({ quantity: r?.quantity ?? 0 });
     }
     if (id && m === "PATCH") {
-      const f = ["active", "featured", "new_arrival"].filter((k) => k in body);
+      const f = ["active", "featured", "new_arrival", "keep_when_sold_out"].filter((k) => k in body);
+      if ("discount" in body) await env.DB.prepare("UPDATE products SET discount=? WHERE id=?").bind(Math.min(100, Math.max(0, Number(body.discount) || 0)), id).run();
+      if ("low_stock" in body) await env.DB.prepare("UPDATE products SET low_stock=? WHERE id=?").bind(Math.max(0, parseInt(body.low_stock) || 0), id).run();
       for (const k of f) await env.DB.prepare(`UPDATE products SET ${k}=? WHERE id=?`).bind(body[k] ? 1 : 0, id).run();
       if ("price" in body && Number(body.price) >= 0) await env.DB.prepare("UPDATE products SET price=? WHERE id=?").bind(Number(body.price), id).run();
       return json({ ok: true });
@@ -261,6 +317,8 @@ async function admin(req, env, path) {
     const st = [env.DB.prepare("UPDATE orders SET status=? WHERE id=?").bind(s, seg[1])];
     if (s === "cancelled" && o.status !== "cancelled") // give stock back exactly once
       st.push(env.DB.prepare("UPDATE products SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=products.id) WHERE id IN (SELECT product_id FROM order_items WHERE order_id=?)").bind(seg[1], seg[1]));
+    if (s === "cancelled" && o.status !== "cancelled")
+      st.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND size=product_sizes.size) WHERE EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND size=product_sizes.size)").bind(seg[1], seg[1]));
     st.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("order → " + s, o.confirmation_code));
     await env.DB.batch(st);
     return json({ ok: true });
@@ -293,6 +351,33 @@ async function admin(req, env, path) {
     }
     if (seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM tasks WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
   }
+  if (seg[0] === "codes") {
+    if (m === "POST") {
+      const c = str(body.code, 40).toUpperCase().replace(/[^A-Z0-9_-]/g, ""); if (!c) return bad("Code required");
+      const v = Number(body.value); if (!(v > 0)) return bad("Value must be above 0");
+      const t = body.type === "fixed" ? "fixed" : "percent"; if (t === "percent" && v > 100) return bad("Max 100%");
+      await env.DB.prepare("INSERT INTO discount_codes(code,type,value,min_subtotal,max_uses,expires,active) VALUES(?,?,?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET type=excluded.type,value=excluded.value,min_subtotal=excluded.min_subtotal,max_uses=excluded.max_uses,expires=excluded.expires,active=excluded.active")
+        .bind(c, t, v, Math.max(0, Number(body.min_subtotal) || 0), parseInt(body.max_uses) > 0 ? parseInt(body.max_uses) : null, /^\d{4}-\d{2}-\d{2}$/.test(body.expires || "") ? body.expires : null, body.active === false ? 0 : 1).run();
+      await log(env, "discount code saved", c);
+      return json({ ok: true });
+    }
+    if (seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM discount_codes WHERE code=?").bind(decodeURIComponent(seg[1])).run(); return json({ ok: true }); }
+  }
+  if (seg[0] === "popups") {
+    if (m === "POST") {
+      const id = str(body.id, 64) || uid(), title = str(body.title, 120); if (!title) return bad("Title required");
+      const link = str(body.cta_link, 300); if (link && !/^(#|\/|https:\/\/)/.test(link)) return bad("Link must start with #, / or https://");
+      await env.DB.prepare("INSERT INTO popups(id,title,body,image,cta_text,cta_link,code,delay,active) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,image=excluded.image,cta_text=excluded.cta_text,cta_link=excluded.cta_link,code=excluded.code,delay=excluded.delay,active=excluded.active")
+        .bind(id, title, str(body.body, 1000), str(body.image, 500) || null, str(body.cta_text, 60) || null, link || null, str(body.code, 40).toUpperCase() || null, Math.min(60, Math.max(0, parseInt(body.delay) || 0)), body.active ? 1 : 0).run();
+      await log(env, "popup saved", title);
+      return json({ id });
+    }
+    if (seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM popups WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
+  }
+  if (seg[0] === "requests" && seg[1]) {
+    if (m === "POST") { await env.DB.prepare("UPDATE custom_requests SET status=? WHERE id=?").bind(["new", "sourcing", "quoted", "done", "declined"].includes(body.status) ? body.status : "new", seg[1]).run(); return json({ ok: true }); }
+    if (m === "DELETE") { await env.DB.prepare("DELETE FROM custom_requests WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
+  }
   if (path === "/api/admin/settings" && m === "POST") {
     const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text"];
     await env.DB.batch(Object.entries(body).filter(([k]) => allowed.includes(k)).map(([k, v]) => env.DB.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, str(v, 5000))));
@@ -320,6 +405,31 @@ export default {
       }
       if (path === "/api/catalog" && req.method === "GET") return json(await catalog(env, false), 200, { "cache-control": "public, max-age=15" });
       if (path === "/api/orders" && req.method === "POST") return await placeOrder(req, env, ctx);
+      if (path === "/api/my-orders" && req.method === "POST") {
+        if (!(await rateLimit(env, "mine:" + (req.headers.get("cf-connecting-ip") || "x"), 30, 600))) return bad("Too many lookups — try again later", 429);
+        const bd = await req.json().catch(() => ({})); const e = str(bd.email, 200).toLowerCase();
+        const codes = (Array.isArray(bd.codes) ? bd.codes : []).slice(0, 50).map((c) => str(c, 20).toUpperCase()).filter(Boolean);
+        if (!isEmail(e) || !codes.length) return json({ orders: [] });
+        const os = await env.DB.prepare(`SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,shipping_cost,total,status,payment_status,created_at FROM orders WHERE customer_email=? AND confirmation_code IN (${codes.map(() => "?").join(",")}) ORDER BY created_at DESC`).bind(e, ...codes).all();
+        if (!os.results.length) return json({ orders: [] });
+        const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
+        return json({ orders: os.results.map(({ id, ...o }) => ({ ...o, items: its.results.filter((i) => i.order_id === id).map(({ order_id, ...i }) => i) })) });
+      }
+      if (path === "/api/discount" && req.method === "POST") {
+        if (!(await rateLimit(env, "code:" + (req.headers.get("cf-connecting-ip") || "x"), 20, 600))) return bad("Too many tries", 429);
+        const bd = await req.json().catch(() => ({})); const r = await evalCode(env, bd.code, Math.max(0, Number(bd.subtotal) || 0));
+        return r.error ? bad(r.error) : json(r);
+      }
+      if (path === "/api/custom-request" && req.method === "POST") {
+        const bd = await req.json().catch(() => ({}));
+        const n = str(bd.name, 120), e = str(bd.email, 200).toLowerCase(), t = str(bd.body, 3000);
+        if (!n || !isEmail(e) || t.length < 3) return bad("Add your name, a valid email and what you're looking for.");
+        if (!(await rateLimit(env, "req:" + (req.headers.get("cf-connecting-ip") || "x"), 3, 600))) return bad("Too many requests — try again later.", 429);
+        await env.DB.prepare("INSERT INTO custom_requests(id,name,email,body) VALUES(?,?,?,?)").bind(uid(), n, e, t).run();
+        await log(env, "custom request", n);
+        ctx.waitUntil(sendMail(env, `Custom order request from ${n}`, `<p><b>${esc(n)}</b> (${esc(e)})</p><p>${esc(t).replace(/\n/g, "<br>")}</p>`, e).catch(() => {}));
+        return json({ ok: true });
+      }
       if (path === "/api/contact" && req.method === "POST") {
         const b = await req.json().catch(() => ({}));
         const n = str(b.name, 120), e = str(b.email, 200).toLowerCase(), msg = str(b.message, 4000);

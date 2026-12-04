@@ -1,0 +1,11 @@
+ALTER TABLE products ADD COLUMN discount REAL DEFAULT 0;
+ALTER TABLE products ADD COLUMN size_type TEXT DEFAULT 'none';
+ALTER TABLE products ADD COLUMN keep_when_sold_out INTEGER DEFAULT 1;
+ALTER TABLE products ADD COLUMN low_stock INTEGER DEFAULT 2;
+ALTER TABLE order_items ADD COLUMN size TEXT;
+ALTER TABLE orders ADD COLUMN discount_code TEXT;
+ALTER TABLE orders ADD COLUMN discount REAL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS product_sizes(product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE, size TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity>=0), PRIMARY KEY(product_id,size));
+CREATE TABLE IF NOT EXISTS discount_codes(code TEXT PRIMARY KEY, type TEXT NOT NULL DEFAULT 'percent', value REAL NOT NULL, min_subtotal REAL DEFAULT 0, max_uses INTEGER, uses INTEGER DEFAULT 0, expires TEXT, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS popups(id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT DEFAULT '', image TEXT, cta_text TEXT, cta_link TEXT, code TEXT, delay INTEGER DEFAULT 4, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS custom_requests(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, body TEXT NOT NULL, status TEXT DEFAULT 'new', created_at TEXT DEFAULT (datetime('now')));

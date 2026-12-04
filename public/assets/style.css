@@ -33,3 +33,10 @@ label{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase
 .empty{border:1px dashed var(--line2);padding:48px;text-align:center;color:var(--mut)}
 .notice{border:1px solid #4a3b16;background:#1a150a;color:#e8c77a;padding:14px 18px;font-size:13px;margin:20px 0}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* themed dropdowns */
+select{-webkit-appearance:none;appearance:none;background:#0a0a0a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23999' stroke-width='1.2'/%3E%3C/svg%3E") no-repeat right 14px center;color:#fff;border:1px solid #2a2a2a;border-radius:0;padding:11px 38px 11px 14px;font:inherit;font-size:12px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:border-color .2s,background-color .2s}
+select:hover{border-color:#555}
+select:focus{outline:none;border-color:#fff}
+select option{background:#0a0a0a;color:#fff;text-transform:none}
+select::-ms-expand{display:none}

@@ -125,7 +125,7 @@ function renderOrders() {
     <tr hidden><td colspan="7"><div class="odetail">
       <div class="g2"><div><div class="up mut">Customer</div>${esc(o.customer_name)}<br>${esc(o.customer_email)}<br>${esc(o.shipping_information || "Pickup")}${o.notes ? `<br><span class="mut">Note: ${esc(o.notes)}</span>` : ""}</div>
       <div><div class="up mut">Totals</div>Subtotal ${money(o.subtotal)}<br>Shipping ${money(o.shipping_cost)}<br><b>Total ${money(o.total)}</b></div></div>
-      <table style="margin-top:12px">${o.items.map((i) => `<tr><td><img class="th" src="${esc(i.image_url || "")}"></td><td>${esc(i.product_name)}</td><td>${money(i.unit_price)} × ${i.quantity}</td><td>${money(i.item_subtotal)}</td></tr>`).join("")}</table>
+      <table style="margin-top:12px">${o.items.map((i) => `<tr><td><img class="th" src="${esc(i.image_url || "")}"></td><td>${esc(i.product_name)}${i.size ? " · Size " + esc(i.size) : ""}</td><td>${money(i.unit_price)} × ${i.quantity}</td><td>${money(i.item_subtotal)}</td></tr>`).join("")}</table>
     </div></td></tr>`).join("") || `<tr><td colspan="7" class="mut" style="padding:40px;text-align:center">No orders.</td></tr>`;
 }
 window.setStatus = (id, s) => {
