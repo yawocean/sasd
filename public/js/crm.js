@@ -60,7 +60,7 @@ window.openOrder = (id, refresh) => {
   if (refresh && !$("#drawer").classList.contains("on")) return (window._openOrder = null);
   window._openOrder = id;
   const cust = D.orders.filter((x) => x.customer_email === o.customer_email);
-  openDrawer(`<div class="head"><div><div class="up mut">${when(o.created_at)} · ${ago(o.created_at)} ago</div><h2 style="margin-top:6px">${o.confirmation_code}</h2></div><button class="btn ghost sm" onclick="window._openOrder=null;closeDrawer()">Close</button></div>
+  openDrawer(`<div class="head"><div><div class="up mut">${when(o.created_at)} · ${ago(o.created_at)} ago</div><h2 style="margin-top:6px">${o.confirmation_code}</h2></div><span><button class="btn danger sm" onclick="delOrder('${o.id}','${o.confirmation_code}')" style="margin-right:8px">Delete</button><button class="btn ghost sm" onclick="window._openOrder=null;closeDrawer()">Close</button></span></div>
     <label>Stage</label><div class="seg" style="flex-wrap:wrap">${STAGES.map(([k, l]) => `<button class="${o.status === k ? "on" : ""}" onclick="moveOrder('${o.id}','${k}')">${l}</button>`).join("")}</div>
     <label>Payment</label><div class="seg">${["unpaid", "paid", "refunded"].map((p) => `<button class="${o.payment_status === p ? "on" : ""}" onclick="run(()=>post('/api/admin/orders/${o.id}/payment',{payment_status:'${p}'}),'Marked ${p}')">${p}</button>`).join("")}</div>
     <div class="stockhint ${o.stock_taken ? "on" : ""}">${o.stock_taken ? "✓ Stock taken out of inventory" : "Stock not taken yet — it comes out when this order is <b>Paid</b> and at least <b>Confirmed</b>"}</div>

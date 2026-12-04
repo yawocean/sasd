@@ -42,7 +42,7 @@ function renderOverview() {
   const s = [["Total listings", P.length], ["Active", live.filter((p) => p.quantity > 0).length], ["Sold out", P.filter((p) => p.quantity < 1).length],
     ["Units in stock", P.reduce((a, p) => a + p.quantity, 0)], ["Pending orders", D.orders.filter((o) => o.status === "pending").length]];
   $("#ovStats").innerHTML = s.map(([k, v]) => `<div><b>${v}</b><span class="mut up">${k}</span></div>`).join("");
-  $("#ovOrders").innerHTML = D.orders.slice(0, 8).map((o) => `<div><span><b>${o.confirmation_code}</b> · ${esc(o.customer_name)}${o.zelle_name ? ` <span class="mut">(Zelle: ${esc(o.zelle_name)})</span>` : ""}</span><span class="mut">${money(o.total)} · ${o.status}</span></div>`).join("") || `<p class="mut">No orders yet.</p>`;
+  $("#ovOrders").innerHTML = D.orders.slice(0, 8).map((o) => `<div><span><button class="xdel" title="Delete order" onclick="event.stopPropagation();delOrder('${o.id}','${o.confirmation_code}')">×</button><b>${o.confirmation_code}</b> · ${esc(o.customer_name)}${o.zelle_name ? ` <span class="mut">(Zelle: ${esc(o.zelle_name)})</span>` : ""}</span><span class="mut">${money(o.total)} · ${o.status}</span></div>`).join("") || `<p class="mut">No orders yet.</p>`;
   $("#ovLog").innerHTML = D.log.map((l) => `<div><span>${esc(l.action)} <span class="mut">${esc(l.detail || "")}</span></span><span class="mut">${when(l.created_at)}</span></div>`).join("") || `<p class="mut">Nothing yet.</p>`;
 }
 
@@ -205,7 +205,7 @@ window.addTier = () => { const l = tiersE[tiersE.length - 1] || [0, 0]; tiersE.p
 window.testQuote = async () => {
   $("#sTestOut").textContent = "Checking… (save settings first if you changed the pin or tiers)";
   try { const r = await post("/api/delivery-quote", { address: $("#sTestAddr").value }); $("#sTestOut").innerHTML = r.error ? esc(r.error) + (r.step ? ` <span class="mut">(${esc(r.step)})</span>` : "")
-      : `≈ ${r.minutes} min drive → <b>$${r.fee}</b> delivery <span class="mut">(${r.via === "route" ? "real driving route" : "estimate — routing service didn't answer"})</span>${r.from ? ` · <a href="https://www.google.com/maps/dir/${r.from.join(",")}/${r.to.join(",")}" target="_blank" style="border-bottom:1px solid #555">check on Google Maps ↗</a>` : ""}`; } catch (e) { $("#sTestOut").textContent = e.message; }
+      : `≈ ${r.minutes} min drive${r.base ? ` (${r.base} min without traffic, ${esc(r.traffic || "")})` : ""} → <b>$${r.fee}</b> delivery <span class="mut">(${r.via === "route" ? "real driving route" : "estimate — routing service didn't answer"})</span>${r.from ? ` · <a href="https://www.google.com/maps/dir/${r.from.join(",")}/${r.to.join(",")}" target="_blank" style="border-bottom:1px solid #555">check on Google Maps ↗</a>` : ""}`; } catch (e) { $("#sTestOut").textContent = e.message; }
 };
 
 window.tgTest = async () => {
@@ -216,3 +216,10 @@ window.tgTest = async () => {
 
 // collapsible overview panels (state remembered)
 $$("details.ovp").forEach((d) => { try { if (localStorage.getItem("njr_ovp_" + d.id) === "0") d.open = false; } catch {} d.addEventListener("toggle", () => { try { localStorage.setItem("njr_ovp_" + d.id, d.open ? "1" : "0"); } catch {} }); });
+
+window.delOrder = (id, code) => { if (!confirm(`Delete order ${code}? This can't be undone. Any stock it took goes back.`)) return; run(() => del("/api/admin/orders/" + id), "Order deleted"); window._openOrder = null; closeDrawer(); };
+window.delAllOrders = () => {
+  const t = prompt(`Delete ALL ${D.orders.length} orders (test runs too)? Stock taken by them goes back. Type DELETE to confirm.`);
+  if (t !== "DELETE") return toast("Not deleted");
+  run(() => api("/api/admin/orders/all", { method: "DELETE", body: JSON.stringify({ confirm: "DELETE" }) }), "All orders deleted");
+};

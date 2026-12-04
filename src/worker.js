@@ -110,9 +110,9 @@ const tfetch = (url, opt = {}) => fetch(url, { ...opt, signal: AbortSignal.timeo
 async function geocode(q) {
   const k = q.toLowerCase().trim(); if (geoCache.has(k)) return geoCache.get(k);
   const tries = [
-    async () => { const j = await (await tfetch("https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=json&address=" + encodeURIComponent(q))).json(); const c = j?.result?.addressMatches?.[0]?.coordinates; return c ? [+c.y, +c.x] : null; },
-    async () => { const j = await (await tfetch("https://photon.komoot.io/api/?limit=1&lat=40.857&lon=-74.12&q=" + encodeURIComponent(q))).json(); const c = j?.features?.[0]?.geometry?.coordinates; return c ? [+c[1], +c[0]] : null; },
-    async () => { const j = await (await tfetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q))).json(); return j?.[0] ? [+j[0].lat, +j[0].lon] : null; },
+    async () => { const j = await (await tfetch("https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=json&address=" + encodeURIComponent(q))).json(); const mt = j?.result?.addressMatches?.[0], c = mt?.coordinates; return c ? [+c.y, +c.x, mt.addressComponents?.state || ""] : null; },
+    async () => { const j = await (await tfetch("https://photon.komoot.io/api/?limit=1&lat=40.857&lon=-74.12&q=" + encodeURIComponent(q))).json(); const f = j?.features?.[0], c = f?.geometry?.coordinates; return c ? [+c[1], +c[0], f.properties?.state || ""] : null; },
+    async () => { const j = await (await tfetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q))).json(); return j?.[0] ? [+j[0].lat, +j[0].lon, /new york/i.test(j[0].display_name || "") ? "NY" : ""] : null; },
   ];
   for (const t of tries) { try { const ll = await t(); if (ll && isFinite(ll[0]) && isFinite(ll[1])) { geoCache.set(k, ll); return ll; } } catch (e) { console.log("geocode try failed", String(e)); } }
   return null;
@@ -126,10 +126,19 @@ async function corner(a, b, town) {
   } catch (e) { console.log("overpass failed", String(e)); return null; }
 }
 const hav = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r, x = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+// No free live-traffic API: scale free-flow time by typical North Jersey traffic for the current hour/day.
+function trafficFactor(now = new Date()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23", weekday: "short" }).formatToParts(now).map((x) => [x.type, x.value]));
+  const h = +p.hour, wkend = p.weekday === "Sat" || p.weekday === "Sun";
+  if (!wkend && ((h >= 7 && h < 10) || (h >= 16 && h < 19))) return { f: 1.6, label: "rush hour" };
+  if (h >= 10 && h < 20) return { f: wkend ? 1.3 : 1.35, label: "daytime traffic" };
+  if (h >= 6 && h < 22) return { f: 1.15, label: "light traffic" };
+  return { f: 1.05, label: "late night" };
+}
 async function driveMinutes(from, to) {
   try {
     const j = await (await tfetch(`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${to[1]},${to[0]}?overview=false`)).json();
-    const sec = j?.routes?.[0]?.duration; if (sec >= 0) return { minutes: Math.max(1, Math.ceil(sec / 60)), via: "route" };
+    const sec = j?.routes?.[0]?.duration; if (sec >= 0) { const t = trafficFactor(); return { minutes: Math.max(1, Math.ceil((sec / 60) * t.f)), base: Math.ceil(sec / 60), traffic: t.label, via: "route" }; }
   } catch (e) { console.log("osrm failed", String(e)); }
   // fallback: straight-line km x 1.35 road factor at ~40 km/h local driving, +2 min
   return { minutes: Math.max(1, Math.ceil((hav(from, to) * 1.35) / 40 * 60 + 2)), via: "estimate" };
@@ -160,9 +169,11 @@ async function deliveryQuote(env, address) {
     if (!from) return { error: "Delivery pricing isn't set up yet — choose shipping or pickup", step: "pickup spot not found (set the exact pin in admin Settings)" };
     const to = await geocode(address);
     if (!to) return { error: "Couldn't find that address — add the town and ZIP, or choose shipping or pickup", step: "address not found" };
-    const { minutes, via } = await driveMinutes(from, to), tier = cfg.tiers.find(([mx]) => minutes <= mx);
+    const nyc = /^(NY|New York)$/i.test(String(to[2] || "").trim());
+    if (nyc) return { error: "We don't deliver to New York — choose USPS shipping or pickup in Passaic", step: "blocked: New York address" };
+    const { minutes, via, base, traffic } = await driveMinutes(from, to), tier = cfg.tiers.find(([mx]) => minutes <= mx);
     if (!tier) return { error: `That's about ${minutes} min away — too far for local delivery (max ${cfg.tiers.at(-1)[0]} min). Choose shipping or pickup.`, minutes, via };
-    return { minutes, fee: tier[1], via, from, to };
+    return { minutes, fee: tier[1], via, base, traffic, from, to: to.slice(0, 2) };
   } catch (e) { console.log("quote error", String(e)); return { error: "Delivery pricing is unavailable right now — choose shipping or pickup", step: String(e) }; }
 }
 
@@ -527,6 +538,19 @@ async function admin(req, env, path) {
     if (id && m === "PATCH") { await env.DB.prepare(`UPDATE ${t} SET active=? WHERE id=?`).bind(body.active ? 1 : 0, id).run(); return json({ ok: true }); }
     if (id && m === "DELETE") { await env.DB.prepare(`DELETE FROM ${t} WHERE id=?`).bind(id).run(); await log(env, t.slice(0, -1) + " deleted"); return json({ ok: true }); }
   }
+  if (seg[0] === "orders" && m === "DELETE") {
+    // delete one order (seg[1]) or every order ("all"); stock that was taken goes back first
+    const ids = seg[1] === "all" ? (await env.DB.prepare("SELECT id FROM orders").all()).results.map((r) => r.id) : [seg[1]];
+    if (seg[1] === "all" && body.confirm !== "DELETE") return bad("Confirmation missing");
+    for (const id of ids) {
+      const o = await env.DB.prepare("SELECT stock_taken, confirmation_code FROM orders WHERE id=?").bind(id).first(); if (!o) continue;
+      await env.DB.batch([...(o.stock_taken ? stockStmts(env, id, "+") : []),
+        env.DB.prepare("DELETE FROM order_items WHERE order_id=?").bind(id), env.DB.prepare("DELETE FROM order_notes WHERE order_id=?").bind(id),
+        env.DB.prepare("DELETE FROM orders WHERE id=?").bind(id)]);
+    }
+    await log(env, seg[1] === "all" ? "all orders deleted" : "order deleted", seg[1] === "all" ? ids.length + " orders" : "");
+    return json({ ok: true, deleted: ids.length });
+  }
   if (seg[0] === "orders" && seg[1] && seg[2] === "status" && m === "POST") {
     const st = str(body.status, 20); if (!STATUSES.includes(st)) return bad("Bad status");
     return orderState(env, seg[1], { status: st });
@@ -646,7 +670,7 @@ export default {
         if (!(await rateLimit(env, "dq:" + (req.headers.get("cf-connecting-ip") || "x"), 30, 600))) return bad("Too many tries — wait a few minutes", 429);
         const bd = await req.json().catch(() => ({})); const q = await deliveryQuote(env, bd.address);
         const adm = await isAdmin(req, env);
-        return json(q.error ? { error: q.error, minutes: q.minutes ?? null, ...(adm ? { step: q.step, via: q.via } : {}) } : { minutes: q.minutes, fee: q.fee, ...(adm ? { via: q.via, from: q.from, to: q.to } : {}) });
+        return json(q.error ? { error: q.error, minutes: q.minutes ?? null, ...(adm ? { step: q.step, via: q.via } : {}) } : { minutes: q.minutes, fee: q.fee, traffic: q.traffic || null, ...(adm ? { via: q.via, base: q.base, from: q.from, to: q.to } : {}) });
       }
       if (path === "/api/discount" && req.method === "POST") {
         if (!(await rateLimit(env, "code:" + (req.headers.get("cf-connecting-ip") || "x"), 20, 600))) return bad("Too many tries", 429);

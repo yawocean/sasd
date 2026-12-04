@@ -555,7 +555,7 @@ function quoteHTML() {
   if (!q) return `<span class="mut">Price depends on drive time from Passaic: ${tierText()}. Enter your address to see yours.</span>`;
   if (q.loading) return `<span class="mut">Checking drive time…</span>`;
   if (q.error) return `<span style="color:var(--err)">${esc(q.error)}</span>`;
-  return `<b>${money(q.fee)}</b> local delivery · about ${q.minutes} min from Passaic`;
+  return `<b>${money(q.fee)}</b> local delivery · about ${q.minutes} min from Passaic${q.traffic ? ` <span class="mut">(with ${esc(q.traffic)} right now)</span>` : ""}`;
 }
 async function getQuote(thenNext) {
   const addr = (co.info.address || "").trim(); if (addr.length < 6) { co.quote = null; return drawCheckout(thenNext ? "Please enter your full address." : ""); }
