@@ -9,7 +9,8 @@ import f6 from "../public/assets/style.css";
 import f7 from "../public/index.html";
 import f8 from "../public/js/admin.js";
 import f9 from "../public/js/common.js";
-import f10 from "../public/js/store.js";
+import f10 from "../public/js/crm.js";
+import f11 from "../public/js/store.js";
 export default {
   "/admin.html": [f0, "text/html; charset=utf-8"],
   "/assets/clifton-cad-corner-logo.png": [f1, "image/png"],
@@ -21,5 +22,6 @@ export default {
   "/index.html": [f7, "text/html; charset=utf-8"],
   "/js/admin.js": [f8, "text/javascript"],
   "/js/common.js": [f9, "text/javascript"],
-  "/js/store.js": [f10, "text/javascript"],
+  "/js/crm.js": [f10, "text/javascript"],
+  "/js/store.js": [f11, "text/javascript"],
 };

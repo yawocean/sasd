@@ -164,14 +164,17 @@ async function admin(req, env, path) {
   if (path === "/api/admin/me") return json({ ok: true });
   if (path === "/api/admin/data") {
     const cat = await catalog(env, true);
-    const [o, oi, lg, msg] = await env.DB.batch([
-      env.DB.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 500"),
+    const [o, oi, lg, msg, on, cu, tk] = await env.DB.batch([
+      env.DB.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 1000"),
       env.DB.prepare("SELECT * FROM order_items"),
-      env.DB.prepare("SELECT * FROM activity_log ORDER BY id DESC LIMIT 30"),
+      env.DB.prepare("SELECT * FROM activity_log ORDER BY id DESC LIMIT 60"),
       env.DB.prepare("SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT 100"),
+      env.DB.prepare("SELECT * FROM order_notes ORDER BY created_at"),
+      env.DB.prepare("SELECT * FROM customers"),
+      env.DB.prepare("SELECT * FROM tasks ORDER BY done, COALESCE(due,'9999'), created_at DESC"),
     ]);
-    const its = {}; oi.results.forEach((r) => (its[r.order_id] ||= []).push(r));
-    return json({ ...cat, orders: o.results.map((r) => ({ ...r, items: its[r.id] || [] })), log: lg.results, messages: msg.results });
+    const its = {}, nts = {}; oi.results.forEach((r) => (its[r.order_id] ||= []).push(r)); on.results.forEach((r) => (nts[r.order_id] ||= []).push(r));
+    return json({ ...cat, orders: o.results.map((r) => ({ ...r, items: its[r.id] || [], notes_log: nts[r.id] || [] })), log: lg.results, messages: msg.results, customers: cu.results, tasks: tk.results });
   }
   if (path === "/api/admin/upload" && m === "POST") {
     const type = req.headers.get("content-type") || "";
@@ -261,6 +264,34 @@ async function admin(req, env, path) {
     st.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("order → " + s, o.confirmation_code));
     await env.DB.batch(st);
     return json({ ok: true });
+  }
+  // ---------- CRM ----------
+  if (seg[0] === "orders" && seg[1] && seg[2] === "payment" && m === "POST") {
+    const ps = ["unpaid", "paid", "refunded"].includes(body.payment_status) ? body.payment_status : "unpaid";
+    const o = await env.DB.prepare("SELECT confirmation_code FROM orders WHERE id=?").bind(seg[1]).first(); if (!o) return bad("Not found", 404);
+    await env.DB.batch([env.DB.prepare("UPDATE orders SET payment_status=? WHERE id=?").bind(ps, seg[1]), env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("payment → " + ps, o.confirmation_code)]);
+    return json({ ok: true });
+  }
+  if (seg[0] === "orders" && seg[1] && seg[2] === "notes" && m === "POST") {
+    const t = str(body.body, 4000); if (!t) return bad("Empty note");
+    await env.DB.prepare("INSERT INTO order_notes(id,order_id,body) VALUES(?,?,?)").bind(uid(), seg[1], t).run();
+    return json({ ok: true });
+  }
+  if (seg[0] === "notes" && seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM order_notes WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
+  if (seg[0] === "customers" && m === "POST") {
+    const e = str(body.email, 200).toLowerCase(); if (!isEmail(e)) return bad("Bad email");
+    await env.DB.prepare("INSERT INTO customers(email,notes,tags) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET notes=excluded.notes, tags=excluded.tags, updated_at=datetime('now')").bind(e, str(body.notes, 5000), str(body.tags, 300)).run();
+    return json({ ok: true });
+  }
+  if (seg[0] === "tasks") {
+    if (m === "POST" && !seg[1]) {
+      const id = str(body.id, 64) || uid(), title = str(body.title, 300); if (!title) return bad("Task needs a title");
+      const due = /^\d{4}-\d{2}-\d{2}$/.test(body.due || "") ? body.due : null, pr = ["low", "normal", "high"].includes(body.priority) ? body.priority : "normal";
+      await env.DB.prepare("INSERT INTO tasks(id,title,done,due,order_code,priority) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,done=excluded.done,due=excluded.due,order_code=excluded.order_code,priority=excluded.priority")
+        .bind(id, title, body.done ? 1 : 0, due, str(body.order_code, 20).toUpperCase() || null, pr).run();
+      return json({ id });
+    }
+    if (seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM tasks WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
   }
   if (path === "/api/admin/settings" && m === "POST") {
     const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text"];

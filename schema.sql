@@ -41,3 +41,7 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
  ('instagram','north_jerseyresells'),
  ('shipping_cost','10');
 CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, type TEXT, data BLOB);
+-- CRM
+CREATE TABLE IF NOT EXISTS order_notes(id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, body TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS customers(email TEXT PRIMARY KEY, notes TEXT DEFAULT '', tags TEXT DEFAULT '', updated_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, title TEXT NOT NULL, done INTEGER DEFAULT 0, due TEXT, order_code TEXT, priority TEXT DEFAULT 'normal', created_at TEXT DEFAULT (datetime('now')));
