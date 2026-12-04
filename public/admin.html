@@ -230,6 +230,8 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
         <button type="button" class="btn ghost sm" style="margin-top:8px" onclick="addTier()">+ Add tier</button>
         <div class="row" style="margin-top:16px;gap:8px;flex-wrap:nowrap"><input id="sTestAddr" placeholder="Test an address, e.g. 1 Main St, Clifton NJ" style="margin:0"><button type="button" class="btn ghost sm" onclick="testQuote()">Test</button></div>
         <div class="mut" id="sTestOut" style="font-size:13px;margin-top:8px"></div>
+        <div class="up mut" style="margin:30px 0 6px">Telegram order alerts</div>
+        <div class="row" style="gap:10px;align-items:center"><button type="button" class="btn ghost sm" onclick="tgTest()">Send test message</button><span class="mut" id="tgOut" style="font-size:13px"></span></div>
         <button class="btn" style="margin-top:22px" onclick="saveSettings()">Save settings</button>
         <div class="up mut" style="margin:44px 0 10px">Contact messages</div>
         <div class="feed" id="sMsgs"></div>

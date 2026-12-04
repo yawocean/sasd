@@ -206,3 +206,9 @@ window.testQuote = async () => {
   $("#sTestOut").textContent = "Checking… (save settings first if you changed the pin or tiers)";
   try { const r = await post("/api/delivery-quote", { address: $("#sTestAddr").value }); $("#sTestOut").textContent = r.error ? r.error : `≈ ${r.minutes} min drive → $${r.fee} delivery`; } catch (e) { $("#sTestOut").textContent = e.message; }
 };
+
+window.tgTest = async () => {
+  $("#tgOut").textContent = "Sending…";
+  try { const r = await post("/api/admin/telegram-test"); $("#tgOut").textContent = r.ok ? "Sent ✓ — check your phone" : `Failed: ${r.description || "unknown"}${r.error_code ? " (" + r.error_code + ")" : ""} · token ${r.token_shape || "?"}${r.chat_len != null ? " · chat id " + r.chat_len + " chars" : ""}`; }
+  catch (e) { $("#tgOut").textContent = e.message; }
+};

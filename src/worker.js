@@ -210,9 +210,13 @@ async function account(req, env, path) {
 
 // Telegram alert to the owner's phone. Needs secrets TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID; silently skipped if missing.
 async function sendTelegram(env, text) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
-  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 4000), parse_mode: "HTML", disable_web_page_preview: true }) });
+  const tok = String(env.TELEGRAM_BOT_TOKEN || "").trim().replace(/^bot/, ""), chat = String(env.TELEGRAM_CHAT_ID || "").trim().replace(/^"|"$/g, "");
+  if (!tok || !chat) return { ok: false, description: "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set" };
+  const r = await fetch(`https://api.telegram.org/bot${tok}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chat, text: text.slice(0, 4000), parse_mode: "HTML", disable_web_page_preview: true }) });
+  const j = await r.json().catch(() => ({ ok: false, description: "HTTP " + r.status }));
+  if (!j.ok) console.log("telegram error", j.error_code, j.description);
+  return { ok: !!j.ok, description: j.description || "", error_code: j.error_code || null, chat_len: chat.length, token_shape: /^\d+:[\w-]{30,}$/.test(tok) ? "looks right" : "doesn't look like a bot token" };
 }
 
 async function placeOrder(req, env, ctx) {
@@ -554,6 +558,9 @@ async function admin(req, env, path) {
   if (seg[0] === "requests" && seg[1]) {
     if (m === "POST") { await env.DB.prepare("UPDATE custom_requests SET status=? WHERE id=?").bind(["new", "sourcing", "quoted", "done", "declined"].includes(body.status) ? body.status : "new", seg[1]).run(); return json({ ok: true }); }
     if (m === "DELETE") { await env.DB.prepare("DELETE FROM custom_requests WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
+  }
+  if (path === "/api/admin/telegram-test" && m === "POST") {
+    return json(await sendTelegram(env, "✅ Test from your store — Telegram alerts are working."));
   }
   if (path === "/api/admin/settings" && m === "POST") {
     const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text", "pickup_address", "delivery_origin_ll", "delivery_tiers"];
