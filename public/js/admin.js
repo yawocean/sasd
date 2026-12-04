@@ -204,7 +204,8 @@ function drawTiers() {
 window.addTier = () => { const l = tiersE[tiersE.length - 1] || [0, 0]; tiersE.push([l[0] + 10, l[1] + 5]); drawTiers(); };
 window.testQuote = async () => {
   $("#sTestOut").textContent = "Checking… (save settings first if you changed the pin or tiers)";
-  try { const r = await post("/api/delivery-quote", { address: $("#sTestAddr").value }); $("#sTestOut").textContent = r.error ? r.error : `≈ ${r.minutes} min drive → $${r.fee} delivery`; } catch (e) { $("#sTestOut").textContent = e.message; }
+  try { const r = await post("/api/delivery-quote", { address: $("#sTestAddr").value }); $("#sTestOut").innerHTML = r.error ? esc(r.error) + (r.step ? ` <span class="mut">(${esc(r.step)})</span>` : "")
+      : `≈ ${r.minutes} min drive → <b>$${r.fee}</b> delivery <span class="mut">(${r.via === "route" ? "real driving route" : "estimate — routing service didn't answer"})</span>${r.from ? ` · <a href="https://www.google.com/maps/dir/${r.from.join(",")}/${r.to.join(",")}" target="_blank" style="border-bottom:1px solid #555">check on Google Maps ↗</a>` : ""}`; } catch (e) { $("#sTestOut").textContent = e.message; }
 };
 
 window.tgTest = async () => {

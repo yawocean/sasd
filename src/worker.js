@@ -104,11 +104,34 @@ async function evalCode(env, raw, subtotal) {
 const DEFAULT_PICKUP = "Myrtle Ave & Monroe St, Passaic, NJ 07055";
 const DEFAULT_TIERS = [[10, 5], [20, 10], [30, 15]]; // [max minutes, fee]
 const geoCache = new Map();
+const tfetch = (url, opt = {}) => fetch(url, { ...opt, signal: AbortSignal.timeout(6000), headers: { "user-agent": "store-delivery-quote/1.1 (contact via site)", accept: "application/json", ...(opt.headers || {}) } });
+// Geocode a US address: US Census (best for street addresses) -> Photon -> Nominatim
 async function geocode(q) {
   const k = q.toLowerCase().trim(); if (geoCache.has(k)) return geoCache.get(k);
-  const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q), { headers: { "user-agent": "store-delivery-quote/1.0" } });
-  const j = r.ok ? await r.json() : []; const ll = j[0] ? [+j[0].lat, +j[0].lon] : null;
-  if (ll) geoCache.set(k, ll); return ll;
+  const tries = [
+    async () => { const j = await (await tfetch("https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=json&address=" + encodeURIComponent(q))).json(); const c = j?.result?.addressMatches?.[0]?.coordinates; return c ? [+c.y, +c.x] : null; },
+    async () => { const j = await (await tfetch("https://photon.komoot.io/api/?limit=1&lat=40.857&lon=-74.12&q=" + encodeURIComponent(q))).json(); const c = j?.features?.[0]?.geometry?.coordinates; return c ? [+c[1], +c[0]] : null; },
+    async () => { const j = await (await tfetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q))).json(); return j?.[0] ? [+j[0].lat, +j[0].lon] : null; },
+  ];
+  for (const t of tries) { try { const ll = await t(); if (ll && isFinite(ll[0]) && isFinite(ll[1])) { geoCache.set(k, ll); return ll; } } catch (e) { console.log("geocode try failed", String(e)); } }
+  return null;
+}
+// Exact corner of two streets from OpenStreetMap (used for the pickup spot)
+async function corner(a, b, town) {
+  try {
+    const q = `[out:json][timeout:10];area["name"="${town}"]["boundary"="administrative"]->.t;way(area.t)["name"="${a}"]->.x;way(area.t)["name"="${b}"]->.y;node(w.x)(w.y);out 1;`;
+    const j = await (await tfetch("https://overpass-api.de/api/interpreter", { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "content-type": "application/x-www-form-urlencoded" } })).json();
+    const n = j?.elements?.[0]; return n ? [+n.lat, +n.lon] : null;
+  } catch (e) { console.log("overpass failed", String(e)); return null; }
+}
+const hav = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r, x = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+async function driveMinutes(from, to) {
+  try {
+    const j = await (await tfetch(`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${to[1]},${to[0]}?overview=false`)).json();
+    const sec = j?.routes?.[0]?.duration; if (sec >= 0) return { minutes: Math.max(1, Math.ceil(sec / 60)), via: "route" };
+  } catch (e) { console.log("osrm failed", String(e)); }
+  // fallback: straight-line km x 1.35 road factor at ~40 km/h local driving, +2 min
+  return { minutes: Math.max(1, Math.ceil((hav(from, to) * 1.35) / 40 * 60 + 2)), via: "estimate" };
 }
 async function deliverySettings(env) {
   const rows = await env.DB.prepare("SELECT key,value FROM settings WHERE key IN ('pickup_address','delivery_origin_ll','delivery_tiers')").all();
@@ -116,21 +139,29 @@ async function deliverySettings(env) {
   let tiers = DEFAULT_TIERS; try { const t = JSON.parse(s.delivery_tiers || "null"); if (Array.isArray(t) && t.length) tiers = t.map(([m, f]) => [+m, +f]).filter(([m, f]) => m > 0 && f >= 0).sort((a, b) => a[0] - b[0]); } catch {}
   return { pickup: s.pickup_address || DEFAULT_PICKUP, ll: s.delivery_origin_ll || "", tiers };
 }
+async function originLL(env, cfg) {
+  if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cfg.ll)) return cfg.ll.split(",").map(Number);
+  const cached = await env.DB.prepare("SELECT value FROM settings WHERE key='delivery_origin_auto'").first();
+  if (cached?.value) { try { const c = JSON.parse(cached.value); if (c.for === cfg.pickup && c.ll) return c.ll; } catch {} }
+  let ll = null;
+  const m = cfg.pickup.match(/^(.+?)\s*(?:&|\/|and)\s*(.+?),\s*([^,]+),/i); // "Myrtle Ave & Monroe St, Passaic, NJ"
+  if (m) { const full = (x) => x.trim().replace(/\bAve\.?$/i, "Avenue").replace(/\bSt\.?$/i, "Street").replace(/\bRd\.?$/i, "Road"); ll = await corner(full(m[1]), full(m[2]), m[3].trim()); }
+  if (!ll) ll = await geocode(cfg.pickup.replace(/\s*(&|\/| and ).*?,/i, ","));
+  if (ll) await env.DB.prepare("INSERT INTO settings VALUES('delivery_origin_auto',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({ for: cfg.pickup, ll })).run();
+  return ll;
+}
 async function deliveryQuote(env, address) {
   address = str(address, 300); if (address.length < 5) return { error: "Enter your full address to get a delivery price" };
   const cfg = await deliverySettings(env);
   try {
-    let from = /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cfg.ll) ? cfg.ll.split(",").map(Number) : await geocode(cfg.pickup);
-    if (!from) from = await geocode("Monroe Street, Passaic, NJ");
+    const from = await originLL(env, cfg);
+    if (!from) return { error: "Delivery pricing isn't set up yet — choose shipping or pickup", step: "pickup spot not found (set the exact pin in admin Settings)" };
     const to = await geocode(address);
-    if (!from || !to) return { error: "Couldn't find that address — check it, or choose shipping or pickup" };
-    const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${to[1]},${to[0]}?overview=false`);
-    const j = r.ok ? await r.json() : null; const sec = j?.routes?.[0]?.duration;
-    if (!(sec >= 0)) return { error: "Couldn't work out a route — choose shipping or pickup" };
-    const minutes = Math.max(1, Math.ceil(sec / 60)), tier = cfg.tiers.find(([m]) => minutes <= m);
-    if (!tier) return { error: `That's about ${minutes} min away — too far for local delivery (max ${cfg.tiers.at(-1)[0]} min). Choose shipping or pickup.`, minutes };
-    return { minutes, fee: tier[1], from };
-  } catch (e) { return { error: "Delivery pricing is unavailable right now — choose shipping or pickup" }; }
+    if (!to) return { error: "Couldn't find that address — add the town and ZIP, or choose shipping or pickup", step: "address not found" };
+    const { minutes, via } = await driveMinutes(from, to), tier = cfg.tiers.find(([mx]) => minutes <= mx);
+    if (!tier) return { error: `That's about ${minutes} min away — too far for local delivery (max ${cfg.tiers.at(-1)[0]} min). Choose shipping or pickup.`, minutes, via };
+    return { minutes, fee: tier[1], via, from, to };
+  } catch (e) { console.log("quote error", String(e)); return { error: "Delivery pricing is unavailable right now — choose shipping or pickup", step: String(e) }; }
 }
 
 // ---------- customer accounts (separate from admin sessions) ----------
@@ -142,7 +173,7 @@ async function hashPassword(pw) {
 }
 async function currentAccount(req, env) {
   const t = cookie(req, "njr_c"); if (!t) return null;
-  return await env.DB.prepare("SELECT a.id,a.email,a.name,a.address FROM acct_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha256(t), Date.now()).first();
+  return await env.DB.prepare("SELECT a.id,a.email,a.name,a.address,a.zelle_name FROM acct_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha256(t), Date.now()).first();
 }
 async function startAcctSession(env, id) {
   const token = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, "");
@@ -185,7 +216,7 @@ async function account(req, env, path) {
   if (!acct) return json({ account: null }, path === "/api/account" ? 200 : 401);
   if (path === "/api/account" && m === "GET") return json({ account: acct, orders: await accountOrders(env, acct) });
   if (path === "/api/account/profile" && m === "POST") {
-    await env.DB.prepare("UPDATE accounts SET name=?,address=? WHERE id=?").bind(str(body.name, 120) || acct.name, str(body.address, 600), acct.id).run();
+    await env.DB.prepare("UPDATE accounts SET name=?,address=?,zelle_name=? WHERE id=?").bind(str(body.name, 120) || acct.name, str(body.address, 600), str(body.zelle_name, 120), acct.id).run();
     return json({ ok: true });
   }
   if (path === "/api/account/password" && m === "POST") {
@@ -287,6 +318,7 @@ async function placeOrder(req, env, ctx) {
   const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const code = "NJR-" + [...crypto.getRandomValues(new Uint8Array(6))].map((x) => A[x % 32]).join("");
   const orderId = uid(), acct = await currentAccount(req, env);
+  if (acct && !acct.zelle_name) ctx.waitUntil(env.DB.prepare("UPDATE accounts SET zelle_name=? WHERE id=?").bind(zelle, acct.id).run());
   // One transaction: CHECK(quantity>=0) on products and product_sizes makes any oversell roll everything back.
   const stmts = [
     env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount,promo,promo_discount,account_id,zelle_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -611,7 +643,8 @@ export default {
       if (path === "/api/delivery-quote" && req.method === "POST") {
         if (!(await rateLimit(env, "dq:" + (req.headers.get("cf-connecting-ip") || "x"), 30, 600))) return bad("Too many tries — wait a few minutes", 429);
         const bd = await req.json().catch(() => ({})); const q = await deliveryQuote(env, bd.address);
-        return q.error ? json({ error: q.error, minutes: q.minutes ?? null }) : json({ minutes: q.minutes, fee: q.fee });
+        const adm = await isAdmin(req, env);
+        return json(q.error ? { error: q.error, minutes: q.minutes ?? null, ...(adm ? { step: q.step, via: q.via } : {}) } : { minutes: q.minutes, fee: q.fee, ...(adm ? { via: q.via, from: q.from, to: q.to } : {}) });
       }
       if (path === "/api/discount" && req.method === "POST") {
         if (!(await rateLimit(env, "code:" + (req.headers.get("cf-connecting-ip") || "x"), 20, 600))) return bad("Too many tries", 429);

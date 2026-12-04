@@ -73,3 +73,5 @@ ALTER TABLE orders ADD COLUMN stock_taken INTEGER DEFAULT 0;
 
 ALTER TABLE products ADD COLUMN bulk TEXT DEFAULT '[]';
 ALTER TABLE orders ADD COLUMN zelle_name TEXT;
+
+ALTER TABLE accounts ADD COLUMN zelle_name TEXT;

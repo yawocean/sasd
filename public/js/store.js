@@ -310,6 +310,8 @@ async function viewAccount(tab) {
     codes: () => orders.length ? `<div class="tbl2">${orders.map((o) => `<div class="crow"><b>${esc(o.confirmation_code)}</b><span class="mut">${new Date(o.created_at.replace(" ", "T") + "Z").toLocaleDateString()}</span><span class="badge">${o.status === "cancelled" ? "Cancelled" : STEPL[STEP.indexOf(o.status)] || o.status}</span><span>${money(o.total)}</span><button class="btn ghost sm" onclick="navigator.clipboard?.writeText('${esc(o.confirmation_code)}');toast('Copied')">Copy</button></div>`).join("")}</div>${claimForm()}` : empty("No confirmation codes yet.") + claimForm(),
     settings: () => `<div class="acgrid"><form id="profF"><div class="up mut">Profile</div>
         <label>Name</label><input name="name" value="${esc(A.name)}" maxlength="120">
+        <label>Name on your Zelle account</label><input name="zelle_name" value="${esc(A.zelle_name || "")}" maxlength="120" placeholder="Exactly as it shows on Zelle">
+        <p class="mut" style="font-size:12px;margin-top:6px">Filled in at checkout so we can match your payments.</p>
         <label>Saved address (used at checkout)</label><textarea name="address" rows="3" maxlength="600">${esc(A.address || "")}</textarea>
         <button class="btn" style="margin-top:20px">Save</button></form>
       <form id="pwF"><div class="up mut">Change password</div>
@@ -442,7 +444,7 @@ window.buyNow = (id, qty, size, color) => { const p = P(id); if (sized(p) && !si
 window.checkout = () => startCheckout(bag.map((l) => ({ ...l })), false);
 function startCheckout(lines, direct) {
   if (!lines.length) return;
-  const prof = { ...LS.get("profile", {}), ...(ME && ME.account ? { name: ME.account.name, email: ME.account.email, ...(ME.account.address ? { address: ME.account.address } : {}) } : {}) };
+  const prof = { ...LS.get("profile", {}), ...(ME && ME.account ? { name: ME.account.name, email: ME.account.email, ...(ME.account.address ? { address: ME.account.address } : {}), ...(ME.account.zelle_name ? { zelle: ME.account.zelle_name } : {}) } : {}) };
   co = { lines, direct, ful: ["shipping", "delivery", "pickup"].includes(prof.ful) ? prof.ful : "shipping", key: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(), step: 1,
     info: { name: prof.name || "", email: prof.email || "", address: prof.address || "", spot: prof.spot || "", zelle: prof.zelle || "", notes: "" }, save: true, code: null, disc: 0, codeLabel: "" };
   $("#bag").classList.remove("on"); $("#scrim").classList.remove("on");
@@ -491,7 +493,7 @@ function drawCheckout(err = "") {
       try {
         await api(t === "up" ? "/api/account/register" : "/api/account/login", { method: "POST", body: JSON.stringify(f) });
         await loadMe(); const A = ME.account;
-        co.info = { ...co.info, name: co.info.name || A.name, email: A.email, address: co.info.address || A.address || "" };
+        co.info = { ...co.info, name: co.info.name || A.name, email: A.email, address: co.info.address || A.address || "", zelle: co.info.zelle || A.zelle_name || "" };
         toast(t === "up" ? "Account created" : "Signed in"); drawCheckout();
       } catch (err2) { drawCheckout(err2.message); }
     };
