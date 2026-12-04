@@ -42,6 +42,7 @@ editProduct = function (id) {
       <div class="g3"><div><label>Price ($)</label><input name="price" type="number" step="0.01" min="0" value="${p.price}" required></div>
         <div><label>Sale (% off)</label><input name="discount" type="number" min="0" max="100" step="1" value="${p.discount || 0}"></div>
         <div><label>Category</label><input name="category" value="${esc(p.category || "")}" placeholder="Sneakers"></div></div>
+      <div class="g2"><div><label>Your cost per piece ($) <span class="mut" style="text-transform:none;letter-spacing:0">— private, for profit</span></label><input name="cost" type="number" step="0.01" min="0" value="${p.cost ?? ""}" placeholder="e.g. 22.50"></div><div id="marginNote" class="mut" style="font-size:13px;align-self:end;padding-bottom:12px"></div></div>
       <label>Sizes</label>
       <div class="seg" id="stype">${[["none", "One size"], ["shoes", "Shoes · US 8–11"], ["apparel", "Clothing · Small / Medium / Large"]].map(([k, l]) => `<button type="button" data-k="${k}" class="${(p.size_type || "none") === k ? "on" : ""}">${l}</button>`).join("")}</div>
       <div id="stockBox"></div>
@@ -49,7 +50,8 @@ editProduct = function (id) {
         <div><label>Low-stock label at</label><select name="low_stock">${[0, 1, 2, 3, 5].map((n) => `<option value="${n}" ${+p.low_stock === n ? "selected" : ""}>${n ? `${n} or fewer left` : "Never show"}</option>`).join("")}</select></div></div>
       <label>Colors / styles <span class="mut" style="text-transform:none;letter-spacing:0">— optional. Shoppers hover a swatch to preview it</span></label>
       <div id="colBox"></div><button type="button" class="btn ghost sm" id="addCol" style="margin-top:10px">+ Add color</button>
-      <label>Bulk deals <span class="mut" style="text-transform:none;letter-spacing:0">— leave % empty to skip a tier</span></label>
+      <label>Bulk pricing <span class="mut" style="text-transform:none;letter-spacing:0">— type a total (10 for $450) or a % off; leave both empty to skip a tier</span></label>
+      <div class="row" style="gap:8px;margin-bottom:6px"><span class="mut" style="font-size:12px">Quick fill:</span><button type="button" class="btn ghost sm" data-bp="alo">Alo 10/20/50</button><button type="button" class="btn ghost sm" data-bp="ess">Essentials 10/20/50</button><button type="button" class="btn ghost sm" data-bp="clear">Clear</button></div>
       <div id="bulkBox"></div><button type="button" class="btn ghost sm" id="addBulk" style="margin-top:8px">+ Add tier</button>
       <label>Collections</label><div class="checks">${D.collections.map((c) => `<label><input type="checkbox" name="col" value="${c.id}" ${p.collections.includes(c.id) ? "checked" : ""}>${esc(c.name)}</label>`).join("") || '<span class="mut" style="font-size:13px">No collections yet — create one in Collections.</span>'}</div>
       <label>Options</label><div class="checks">
@@ -103,14 +105,22 @@ editProduct = function (id) {
   };
   $("#addCol").onclick = () => { colors.push({ name: "", hex: "#888888", swatch: "", image: "", _st: {} }); drawCols(); drawStock(); $$("#colBox [data-k=name]").pop()?.focus(); };
   drawCols();
-  const bulk = (p.bulk && p.bulk.length ? p.bulk : [{ qty: 10, percent: "" }, { qty: 20, percent: "" }, { qty: 50, percent: "" }]).map((t) => ({ ...t }));
+  const bulk = (p.bulk && p.bulk.length ? p.bulk : [{ qty: 10 }, { qty: 20 }, { qty: 50 }]).map((t) => ({ qty: t.qty, total: t.total || "", percent: t.percent || "" }));
+  const PRESETS = { alo: [[10, 450], [20, 800], [50, 1750]], ess: [[10, 360], [20, 660], [50, 1400]] };
   const drawBulk = () => {
-    const pr = sale({ price: +$("#pf").price.value || 0, discount: +$("#pf").discount.value || 0 });
-    $("#bulkBox").innerHTML = bulk.map((t, i) => `<div class="tier"><span class="mut">Buy</span><input type="number" min="2" value="${t.qty}" data-i="${i}" data-k="qty"><span class="mut">+ →</span><input type="number" min="0" max="90" placeholder="%" value="${t.percent}" data-i="${i}" data-k="percent"><button type="button" class="btn danger sm" data-rm="${i}">×</button><span class="mut bprev">${+t.percent > 0 ? money(Math.round(pr * (100 - t.percent)) / 100) + " each" : "off"}</span></div>`).join("");
-    $$("#bulkBox input").forEach((el) => (el.onchange = () => { bulk[el.dataset.i][el.dataset.k] = el.value; drawBulk(); }));
+    const pr = sale({ price: +$("#pf").price.value || 0, discount: +$("#pf").discount.value || 0 }), cost = +$("#pf").cost.value || 0;
+    $("#bulkBox").innerHTML = bulk.map((t, i) => {
+      const each = +t.total > 0 && +t.qty > 0 ? Math.round(+t.total / +t.qty * 100) / 100 : +t.percent > 0 ? Math.round(pr * (100 - t.percent)) / 100 : 0;
+      const prof = each && cost ? each - cost : null;
+      return `<div class="tier"><span class="mut">Buy</span><input type="number" min="2" value="${t.qty}" data-i="${i}" data-k="qty"><span class="mut">for $</span><input type="number" min="0" step="0.01" placeholder="total" value="${t.total}" data-i="${i}" data-k="total"><span class="mut">or %</span><input type="number" min="0" max="90" placeholder="off" value="${t.percent}" data-i="${i}" data-k="percent"><button type="button" class="btn danger sm" data-rm="${i}">×</button><span class="mut bprev">${each ? money(each) + " each" + (prof != null ? ` · <b style="color:${prof >= 0 ? "#fff" : "#e5484d"}">${prof >= 0 ? "+" : "−"}${money(Math.abs(prof))}/pc</b>` : "") : ""}</span></div>`;
+    }).join("");
+    $$("#bulkBox input").forEach((el) => (el.onchange = () => { bulk[el.dataset.i][el.dataset.k] = el.value; if (el.dataset.k === "total" && +el.value > 0) bulk[el.dataset.i].percent = ""; if (el.dataset.k === "percent" && +el.value > 0) bulk[el.dataset.i].total = ""; drawBulk(); }));
     $$("#bulkBox [data-rm]").forEach((b) => (b.onclick = () => { bulk.splice(+b.dataset.rm, 1); drawBulk(); }));
+    const mn = $("#marginNote"); if (mn) mn.textContent = cost && pr ? `Margin at full price: ${money(pr - cost)} per piece (${Math.round((pr - cost) / pr * 100)}%)` : "";
   };
-  $("#addBulk").onclick = () => { const l = bulk[bulk.length - 1]; bulk.push({ qty: l ? +l.qty * 2 : 10, percent: "" }); drawBulk(); };
+  $$("[data-bp]").forEach((b) => (b.onclick = () => { bulk.length = 0; if (b.dataset.bp !== "clear") PRESETS[b.dataset.bp].forEach(([q, t]) => bulk.push({ qty: q, total: t, percent: "" })); else [10, 20, 50].forEach((q) => bulk.push({ qty: q, total: "", percent: "" })); drawBulk(); }));
+  $("#addBulk").onclick = () => { const l = bulk[bulk.length - 1]; bulk.push({ qty: l ? +l.qty * 2 : 10, total: "", percent: "" }); drawBulk(); };
+  $("#pf").cost.addEventListener("input", drawBulk);
   $("#pf").price.addEventListener("input", drawBulk); $("#pf").discount.addEventListener("input", drawBulk);
   drawBulk();
   $("#pImgUp").onchange = async (e) => {
@@ -124,7 +134,8 @@ editProduct = function (id) {
       quantity: f.get("quantity") ?? 0, category: f.get("category"), size_type: stype, sizes: sz,
       keep_when_sold_out: f.get("keep_when_sold_out") === "1", low_stock: f.get("low_stock"),
       featured: !!f.get("featured"), new_arrival: !!f.get("new_arrival"), active: !!f.get("active"), collections: f.getAll("col"), images: imgs, colors: colors.filter((c) => c.name.trim()).map(({ _st, ...c }) => c),
-      bulk: bulk.filter((t) => +t.qty >= 2 && +t.percent > 0).map((t) => ({ qty: +t.qty, percent: +t.percent })),
+      bulk: bulk.filter((t) => +t.qty >= 2 && (+t.total > 0 || +t.percent > 0)).map((t) => ({ qty: +t.qty, total: +t.total > 0 ? +t.total : 0, percent: +t.total > 0 ? 0 : +t.percent })),
+      cost: f.get("cost"),
       vstock: Object.fromEntries(colors.filter((c) => c.name.trim()).flatMap((c) => (SIZESETS[stype].length ? SIZESETS[stype] : [""]).map((z) => [c.name.trim() + "||" + z, c._st[z] || 0]))) }), "Listing saved");
     closeDrawer();
   };

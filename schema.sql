@@ -75,3 +75,6 @@ ALTER TABLE products ADD COLUMN bulk TEXT DEFAULT '[]';
 ALTER TABLE orders ADD COLUMN zelle_name TEXT;
 
 ALTER TABLE accounts ADD COLUMN zelle_name TEXT;
+
+ALTER TABLE products ADD COLUMN cost REAL;
+ALTER TABLE order_items ADD COLUMN cost REAL;

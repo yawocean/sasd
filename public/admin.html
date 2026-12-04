@@ -98,8 +98,9 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
 .dealcard .big{font-size:20px;letter-spacing:-.01em;margin:8px 0 4px}.dtype{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.dtype button{background:#0a0a0a;border:1px solid #2a2a2a;color:#fff;font:inherit;padding:14px 10px;text-align:left;cursor:pointer}.dtype button b{display:block;font-weight:500;margin-bottom:4px}.dtype button span{font-size:11px;color:#888}.dtype button.on{border-color:#fff}.dprev{margin-top:20px;padding:14px;border:1px dashed #555;font-size:14px}@media(max-width:600px){.dtype{grid-template-columns:1fr}}
 .tier{display:grid;grid-template-columns:auto 90px auto 90px 34px;gap:8px;align-items:center;margin-top:8px;font-size:13px}.tier input{margin:0;padding:7px 9px}
 .stockhint{margin-top:14px;padding:10px 12px;border:1px dashed #444;font-size:12px;color:#aaa}.stockhint.on{border-style:solid;border-color:#fff;color:#fff}
-.ovp{align-self:start;border:1px solid #1c1c1c;padding:0 14px}.ovp summary{display:flex;justify-content:space-between;align-items:center;padding:12px 0;cursor:pointer;list-style:none;user-select:none}.ovp summary::-webkit-details-marker{display:none}.ovp summary i{width:9px;height:9px;border-right:1.5px solid #888;border-bottom:1.5px solid #888;transform:rotate(45deg);transition:transform .2s;margin-top:-4px}.ovp[open] summary i{transform:rotate(-135deg);margin-top:4px}.ovp .feed{max-height:340px;overflow:auto;overscroll-behavior:contain;padding-bottom:12px}.zn{font-size:12px;color:#fff;border:1px solid #444;padding:2px 6px;display:inline-block;margin-top:4px}.bprev{font-size:12px;white-space:nowrap}#bulkBox .tier{grid-template-columns:auto 80px auto 80px 34px 1fr}
+.ovp{align-self:start;border:1px solid #1c1c1c;padding:0 14px}.ovp summary{display:flex;justify-content:space-between;align-items:center;padding:12px 0;cursor:pointer;list-style:none;user-select:none}.ovp summary::-webkit-details-marker{display:none}.ovp summary i{width:9px;height:9px;border-right:1.5px solid #888;border-bottom:1.5px solid #888;transform:rotate(45deg);transition:transform .2s;margin-top:-4px}.ovp[open] summary i{transform:rotate(-135deg);margin-top:4px}.ovp .feed{max-height:340px;overflow:auto;overscroll-behavior:contain;padding-bottom:12px}.zn{font-size:12px;color:#fff;border:1px solid #444;padding:2px 6px;display:inline-block;margin-top:4px}.bprev{font-size:12px;white-space:nowrap}#bulkBox .tier{grid-template-columns:auto 62px auto 84px auto 62px 34px;row-gap:4px}#bulkBox .bprev{grid-column:1/-1;margin:-2px 0 6px 0}
 .xdel{background:none;border:1px solid #333;color:#888;width:20px;height:20px;line-height:16px;padding:0;margin-right:8px;cursor:pointer;font-size:13px}.xdel:hover{color:#fff;border-color:#e5484d;background:#e5484d}
+.stats em.fsub{display:block;font-style:normal;font-size:11px;color:#666;margin-top:6px;letter-spacing:.02em}.costin{width:90px;padding:6px 8px;margin:0}
 </style>
 </head>
 <body>
@@ -118,6 +119,7 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
   <aside id="side">
     <div class="brand">NJR / ADMIN</div>
     <button data-p="overview" class="on">Overview</button>
+    <button data-p="finance">Finance</button>
     <button data-p="products">Products</button>
     <div class="up mut" style="font-size:9px;margin:14px 12px 4px">CRM</div>
     <button data-p="board">Order board</button>
@@ -201,6 +203,17 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
       <div class="tgrid" id="puGrid"></div>
     </section>
 
+    <section class="panel" id="p-finance">
+      <div class="head"><h2>Finance</h2><select id="fRange" style="width:auto"><option value="all">All time</option><option value="today">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
+      <div class="up mut" style="margin-bottom:10px">Sales — paid orders only</div>
+      <div class="stats" id="fSales"></div>
+      <div class="up mut" style="margin:36px 0 10px">Inventory &amp; potential — right now</div>
+      <div class="stats" id="fInv"></div>
+      <div id="fWarn"></div>
+      <div class="up mut" style="margin:34px 0 10px">By product <span style="text-transform:none;letter-spacing:0">— sold and profit are for the date range above; profit is before order-level discounts</span></div>
+      <div class="tbl"><table><thead><tr><th>Listing</th><th>Price</th><th>Your cost</th><th>Margin / pc</th><th>Sold</th><th>Revenue</th><th>Profit</th><th>Potential</th></tr></thead><tbody id="fRows"></tbody></table></div>
+    </section>
+
     <section class="panel" id="p-orders">
       <div class="head"><h2>Orders</h2><div class="row"><input id="oSearch" placeholder="Search code, name, email" style="width:240px"><button class="btn danger sm" onclick="delAllOrders()">Delete all orders</button><select id="oFilter" style="width:auto"><option value="">All statuses</option><option>pending</option><option>confirmed</option><option>processing</option><option>shipped</option><option>completed</option><option>cancelled</option></select></div></div>
       <div class="tbl"><table><thead><tr><th>Code</th><th>Date</th><th>Customer</th><th>Method</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody id="oRows"></tbody></table></div>
@@ -248,6 +261,6 @@ td img.th{width:52px;height:52px;object-fit:cover;background:var(--bg3)}
 <script src="/js/common.js"></script>
 <script src="/js/admin.js"></script>
 <script src="/js/crm.js"></script>
-<script src="/js/deals.js"></script><script src="/js/admin2.js"></script>
+<script src="/js/deals.js"></script><script src="/js/admin2.js"></script><script src="/js/finance.js"></script>
 </body>
 </html>

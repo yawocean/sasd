@@ -1,6 +1,11 @@
 /* ---------- background: photo that dissolves into black on scroll ---------- */
 .bg{position:fixed;inset:0;z-index:-1;background:#000;overflow:hidden}
-.bg-img{position:absolute;inset:-2%;background:url(/assets/img/hero.jpg) center 40%/cover no-repeat;filter:grayscale(1) contrast(1.05);will-change:opacity,filter,transform}
+.bg-img{position:absolute;inset:-2%;display:grid;grid-template-columns:1fr 1fr;gap:2px;background:#000;filter:grayscale(1) contrast(1.05);will-change:opacity,filter,transform}
+.bg-img i{display:block;background-size:cover;background-repeat:no-repeat;transform:scale(1.04);animation:kb 26s ease-in-out infinite alternate}
+.bg-img i:nth-child(1){background-image:url(/assets/img/bg-essentials.jpg);background-position:center 55%}
+.bg-img i:nth-child(2){background-image:url(/assets/img/bg-alo.jpg);background-position:center 45%;animation-delay:-9s}
+@keyframes kb{to{transform:scale(1.12) translateY(-1.5%)}}
+@media(prefers-reduced-motion:reduce){.bg-img i{animation:none}}
 .bg-shade{position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(0,0,0,.25) 0%,rgba(0,0,0,.65) 75%,rgba(0,0,0,.9) 100%),linear-gradient(180deg,rgba(0,0,0,.45),rgba(0,0,0,.2) 30%,rgba(0,0,0,.75))}
 /* ---------- header ---------- */
 header{position:fixed;top:0;left:0;right:0;z-index:40;transition:background .4s,border-color .4s,backdrop-filter .4s;border-bottom:1px solid transparent}
@@ -158,7 +163,7 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
   .foot{grid-template-columns:1fr 1fr}
   .about .pics img.sub{right:-6px;bottom:-26px}
   .opts{grid-template-columns:1fr}
-  .bg-img{background-position:28% center}
+  .bg-img{grid-template-columns:1fr;grid-template-rows:1fr 1fr}
   section{padding:80px 0}.wrap{padding:0 18px}
 }
 

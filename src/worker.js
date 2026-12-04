@@ -62,8 +62,13 @@ async function sendMail(env, subject, html, replyTo) {
 const salePrice = (p) => Math.round(p.price * (1 - Math.min(100, Math.max(0, p.discount || 0)) / 100) * 100) / 100;
 
 // bulk pricing tiers: [{qty, percent}] — the biggest tier reached by that item's total quantity applies
-function parseBulk(raw) { try { return (JSON.parse(raw || "[]") || []).map((t) => ({ qty: Math.floor(+t.qty), percent: Math.min(90, +t.percent) })).filter((t) => t.qty >= 2 && t.percent > 0).sort((a, b) => a.qty - b.qty); } catch { return []; } }
-const bulkPct = (tiers, q) => tiers.reduce((a, t) => (q >= t.qty ? t.percent : a), 0);
+function parseBulk(raw) { try { return (JSON.parse(raw || "[]") || []).map((t) => ({ qty: Math.floor(+t.qty), total: Math.max(0, +t.total || 0), percent: Math.min(90, Math.max(0, +t.percent || 0)) })).filter((t) => t.qty >= 2 && (t.total > 0 || t.percent > 0)).sort((a, b) => a.qty - b.qty); } catch { return []; } }
+// each tier is either a bundle total ("10 for $450" -> $45 each) or a % off; the biggest tier reached applies, never above the normal price
+function bulkUnit(tiers, q, base) {
+  const t = tiers.reduce((a, x) => (q >= x.qty ? x : a), null); if (!t) return base;
+  const tu = t.total > 0 ? t.total / t.qty : base * (100 - t.percent) / 100;
+  return Math.round(Math.min(base, tu) * 100) / 100;
+}
 
 async function catalog(env, admin) {
   // public: hide inactive, and hide sold-out listings unless "keep listed when sold out" is on
@@ -83,7 +88,7 @@ async function catalog(env, admin) {
   im.results.forEach((r) => (imgs[r.product_id] ||= []).push(r.image_url));
   pc.results.forEach((r) => (cols[r.product_id] ||= []).push(r.collection_id));
   sz.results.forEach((r) => ((sizes[r.product_id] ||= {})[r.size] = r.quantity));
-  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {}, colors: (() => { try { return JSON.parse(r.colors || "[]"); } catch { return []; } })(), bulk: parseBulk(r.bulk) }));
+  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {}, colors: (() => { try { return JSON.parse(r.colors || "[]"); } catch { return []; } })(), bulk: parseBulk(r.bulk), cost: admin ? r.cost : undefined }));
   const collections = c.results.map((r) => ({ ...r, count: products.filter((x) => x.active && x.collections.includes(r.id)).length }));
   return { products, collections, testimonials: t.results, popups: pu.results, deals: pr.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
 }
@@ -316,7 +321,7 @@ async function placeOrder(req, env, ctx) {
     i.price = salePrice(p);
   }
   const qtyBy = {}; items.forEach((i) => (qtyBy[i.id] = (qtyBy[i.id] || 0) + i.qty));
-  for (const i of items) { const pct = bulkPct(parseBulk(map[i.id].bulk), qtyBy[i.id]); if (pct) i.price = Math.round(i.price * (100 - pct)) / 100; subtotal += i.price * i.qty; }
+  for (const i of items) { i.price = bulkUnit(parseBulk(map[i.id].bulk), qtyBy[i.id], i.price); subtotal += i.price * i.qty; }
   subtotal = Math.round(subtotal * 100) / 100;
   const pcs = await env.DB.prepare(`SELECT * FROM product_collections WHERE product_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   const promos = await env.DB.prepare("SELECT * FROM promos WHERE active=1").all();
@@ -339,8 +344,8 @@ async function placeOrder(req, env, ctx) {
   ];
   for (const i of items) {
     const p = map[i.id];
-    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size,color) VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .bind(uid(), orderId, p.id, p.name, (() => { try { return JSON.parse(p.colors || "[]").find((c) => c.name === i.color)?.image || img[p.id] || null; } catch { return img[p.id] || null; } })(), i.price, i.qty, i.price * i.qty, i.size, i.color));
+    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size,color,cost) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(uid(), orderId, p.id, p.name, (() => { try { return JSON.parse(p.colors || "[]").find((c) => c.name === i.color)?.image || img[p.id] || null; } catch { return img[p.id] || null; } })(), i.price, i.qty, i.price * i.qty, i.size, i.color, p.cost ?? null));
     // stock is NOT taken here — only when the admin marks the order paid + confirmed (see orderState)
   }
   if (dc.code) stmts.push(env.DB.prepare("UPDATE discount_codes SET uses=uses+1 WHERE code=?").bind(dc.code));
@@ -468,10 +473,10 @@ async function admin(req, env, path) {
         : SIZES.map((z) => [z, n0(body.sizes?.[z])]);
       const q2 = stype === "none" && !colArr.length ? qty : sizeRows.reduce((a, [, n]) => a + n, 0);
       const vals = [name, str(body.description, 5000), price, q2, str(body.category, 80), body.featured ? 1 : 0, body.new_arrival ? 1 : 0, body.active === false ? 0 : 1,
-        Math.min(100, Math.max(0, Number(body.discount) || 0)), stype, body.keep_when_sold_out === false ? 0 : 1, Math.max(0, parseInt(body.low_stock ?? 2) || 0), colors, bulk];
+        Math.min(100, Math.max(0, Number(body.discount) || 0)), stype, body.keep_when_sold_out === false ? 0 : 1, Math.max(0, parseInt(body.low_stock ?? 2) || 0), colors, bulk, body.cost === "" || body.cost == null || !(Number(body.cost) >= 0) ? null : Number(body.cost)];
       const st = [exists
-        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,discount=?,size_type=?,keep_when_sold_out=?,low_stock=?,colors=?,bulk=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
-        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,discount,size_type,keep_when_sold_out,low_stock,colors,bulk,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
+        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,discount=?,size_type=?,keep_when_sold_out=?,low_stock=?,colors=?,bulk=?,cost=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
+        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,discount,size_type,keep_when_sold_out,low_stock,colors,bulk,cost,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
         env.DB.prepare("DELETE FROM product_sizes WHERE product_id=?").bind(pid),
         ...sizeRows.map(([z, n]) => env.DB.prepare("INSERT INTO product_sizes VALUES(?,?,?)").bind(pid, z, n)),
         env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(pid),
@@ -500,6 +505,7 @@ async function admin(req, env, path) {
       return json({ quantity: r?.quantity ?? 0 });
     }
     if (id && m === "PATCH") {
+      if ("cost" in body) { const c = body.cost === "" || body.cost == null || !(Number(body.cost) >= 0) ? null : Number(body.cost); await env.DB.prepare("UPDATE products SET cost=? WHERE id=?").bind(c, id).run(); return json({ ok: true }); }
       const f = ["active", "featured", "new_arrival", "keep_when_sold_out"].filter((k) => k in body);
       if ("discount" in body) await env.DB.prepare("UPDATE products SET discount=? WHERE id=?").bind(Math.min(100, Math.max(0, Number(body.discount) || 0)), id).run();
       if ("low_stock" in body) await env.DB.prepare("UPDATE products SET low_stock=? WHERE id=?").bind(Math.max(0, parseInt(body.low_stock) || 0), id).run();

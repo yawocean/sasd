@@ -247,7 +247,7 @@ function drawBuy(p, out) {
     <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = avail(p, s, sel.color); return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
   const status = out ? `<span style="color:var(--err)">Sold out</span>` : sized(p) ? (z ? (left <= (p.low_stock || 0) ? `Only ${left} left in ${fullSize(p, z)}` : `In stock · ${fullSize(p, z)}`) : "Pick a size to see availability") : stockNote(p);
   const dls = dealsOn(p);
-  const bulkBox = (p.bulk || []).length ? `<div class="bulk"><div class="up mut">Bulk deals</div>${p.bulk.map((t) => `<div><span>Buy ${t.qty}+</span><span>${t.percent}% off</span><b>${money(Math.round(price(p) * (100 - t.percent)) / 100)} each</b></div>`).join("")}<p class="mut">Applied automatically at checkout. Mix colors/sizes of this item.</p></div>` : "";
+  const bulkBox = (p.bulk || []).length ? `<div class="bulk"><div class="up mut">Bulk pricing</div>${p.bulk.map((t) => `<div><span>${t.qty}+ pieces</span><span>${t.total > 0 ? t.qty + " for " + money(t.total) : t.percent + "% off"}</span><b>${money(tierUnit(p, t))} each</b></div>`).join("")}<p class="mut">Applied automatically in your bag. Mix sizes and colors — they all count toward the tier.</p></div>` : "";
   $("#buybox").innerHTML = `${dls.map(dealTag).join("")}<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
     ${bulkBox}
     ${colorBox}
@@ -413,15 +413,16 @@ const fee = (ful) => (ful === "shipping" ? Number(C.settings.shipping_cost ?? 10
 const tiers = () => { try { const t = JSON.parse(C.settings.delivery_tiers || "null"); if (Array.isArray(t) && t.length) return t; } catch {} return [[10, 5], [20, 10], [30, 15]]; };
 const tierText = () => tiers().map(([m, f], i, a) => `${i ? a[i - 1][0] + 1 : 0}–${m} min $${f}`).join(" · ");
 // bulk tiers: the item's total qty across the bag picks the tier
-const bulkPct = (p, q) => (p.bulk || []).reduce((a, t) => (q >= t.qty ? t.percent : a), 0);
-const unit = (lines, l) => { const p = P(l.id), q = lines.filter((x) => x.id === l.id).reduce((a, x) => a + x.qty, 0), pct = bulkPct(p, q); return pct ? Math.round(price(p) * (100 - pct)) / 100 : price(p); };
+const bulkTier = (p, q) => (p.bulk || []).reduce((a, t) => (q >= t.qty ? t : a), null);
+const tierUnit = (p, t) => Math.round(Math.min(price(p), t.total > 0 ? t.total / t.qty : price(p) * (100 - t.percent) / 100) * 100) / 100;
+const unit = (lines, l) => { const p = P(l.id), t = bulkTier(p, lines.filter((x) => x.id === l.id).reduce((a, x) => a + x.qty, 0)); return t ? tierUnit(p, t) : price(p); };
 const sub = (lines) => lines.reduce((a, l) => a + unit(lines, l) * l.qty, 0);
 const TODAY = () => new Date().toISOString().slice(0, 10);
 const dealFor = (lines) => bestDeal(C.deals, lines.map((l) => ({ pid: l.id, price: unit(lines, l), qty: l.qty, collections: P(l.id).collections })), TODAY());
 const dealsOn = (p) => (C.deals || []).filter((d) => dealLive(d, TODAY()) && dealFits(d, { pid: p.id, collections: p.collections }));
 const dealTag = (d) => `<div class="deal"><b>Deal</b>${esc(d.name && d.name !== dealLabel(d) ? d.name + " — " + dealLabel(d) : dealLabel(d))}${d.ends ? `<span>Ends ${esc(d.ends)}</span>` : ""}</div>`;
-const lineHTML = (l, editable, all = bag) => { const p = P(l.id), k = lkey(l), u = unit(all, l), bp = bulkPct(p, all.filter((x) => x.id === l.id).reduce((a, x) => a + x.qty, 0)); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(limg(p, l))}" alt=""></a>
-  <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(u)}${bp ? ` <span class="off">Bulk −${bp}%</span>` : ""}</div>
+const lineHTML = (l, editable, all = bag) => { const p = P(l.id), k = lkey(l), u = unit(all, l), bp = u < price(p); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(limg(p, l))}" alt=""></a>
+  <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(u)}${bp ? ` <s class="mut">${money(price(p))}</s> <span class="off">Bulk price</span>` : ""}</div>
   ${editable ? `<div class="qty" style="margin-top:10px"><button onclick="setQty('${k}',-1)">−</button><input value="${l.qty}" readonly><button onclick="setQty('${k}',1)">+</button></div><button class="rm" onclick="rmLine('${k}')">Remove</button>` : `<div class="mut" style="font-size:12px">Qty ${l.qty}</div>`}</div>
   <div style="font-size:13px">${money(u * l.qty)}</div></div>`; };
 window.openBag = () => {
