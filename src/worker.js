@@ -208,6 +208,13 @@ async function account(req, env, path) {
   return bad("Not found", 404);
 }
 
+// Telegram alert to the owner's phone. Needs secrets TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID; silently skipped if missing.
+async function sendTelegram(env, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 4000), parse_mode: "HTML", disable_web_page_preview: true }) });
+}
+
 async function placeOrder(req, env, ctx) {
   const ip = req.headers.get("cf-connecting-ip") || "x";
   const b = await req.json().catch(() => null); if (!b) return bad("Bad request");
@@ -290,6 +297,16 @@ async function placeOrder(req, env, ctx) {
   }
   const origin = new URL(req.url).origin;
   const lines = items.map((i) => { const p = map[i.id], u = img[p.id] ? origin + img[p.id] : ""; return `<tr><td>${u ? `<img src="${u}" width="64">` : ""}</td><td>${esc(p.name)}${i.color ? ` — ${esc(i.color)}` : ""}${i.size ? ` — size ${esc(i.size)}` : ""}${u ? `<br><a href="${u}">image</a>` : ""}</td><td>$${i.price.toFixed(2)}</td><td>×${i.qty}</td><td>$${(i.price * i.qty).toFixed(2)}</td></tr>`; }).join("");
+  const tgItems = items.map((i) => `• ${esc(map[i.id].name)}${i.color ? " — " + esc(i.color) : ""}${i.size ? " — size " + esc(i.size) : ""} ×${i.qty}  $${(i.price * i.qty).toFixed(2)}`).join("\n");
+  ctx.waitUntil(sendTelegram(env, `🛒 <b>New order ${code}</b> (unpaid)
+${esc(name)} · ${esc(email)}
+${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "USPS shipping" : "Pickup"}: ${esc(ship)}${notes ? "\nNote: " + esc(notes) : ""}
+
+${tgItems}
+
+Subtotal $${subtotal.toFixed(2)}${deal ? `\nDeal ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `\nCode ${esc(dc.code)} −$${dc.discount.toFixed(2)}` : ""}${shipCost ? `\nFee $${shipCost.toFixed(2)}` : ""}
+<b>Total $${total.toFixed(2)}</b>
+${origin}/admin.html`).catch((e) => console.log("tg", e)));
   ctx.waitUntil(sendMail(env, `New order ${code} — $${total.toFixed(2)}`,
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
      <p>${esc(name)} · ${esc(email)}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
