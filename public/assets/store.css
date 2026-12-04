@@ -289,3 +289,10 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .paydet{margin:14px 0}.paydet summary{cursor:pointer;font-size:11px;letter-spacing:.14em;text-transform:uppercase;border:1px solid #fff;padding:9px 12px;display:inline-block;list-style:none}
 .paydet summary::-webkit-details-marker{display:none}
 @media(max-width:560px){.zelle{grid-template-columns:1fr;text-align:left}.zelle img{max-width:220px;margin:0 auto}}
+
+/* bulk tiers */
+.bulk{margin-top:18px;border:1px solid var(--line);padding:14px 16px}
+.bulk>div:not(.up){display:grid;grid-template-columns:1fr auto auto;gap:14px;padding:9px 0;border-bottom:1px solid #1c1c1c;font-size:13px;align-items:center}
+.bulk>div:not(.up) span:nth-child(2){color:var(--mut)}
+.bulk b{font-weight:500}
+.bulk p{font-size:11px;margin-top:10px}

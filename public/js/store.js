@@ -92,7 +92,7 @@ function card(p) {
   const out = p.quantity < 1;
   return `<a class="card reveal ${out ? "out" : ""}" href="#/product/${p.id}">
     <div class="im">${p.images.length ? `<img loading="lazy" src="${esc(pimg(p))}" alt="${esc(p.name)}">${p.images[1] ? `<img loading="lazy" class="alt" src="${esc(p.images[1])}" alt="">` : ""}` : ""}
-      <div class="tags">${out ? '<span class="badge">Sold out</span>' : p.discount > 0 ? `<span class="badge">−${p.discount}%</span>` : dealsOn(p).length ? `<span class="badge">Deal</span>` : p.new_arrival ? '<span class="badge">New</span>' : ""}</div></div>
+      <div class="tags">${out ? '<span class="badge">Sold out</span>' : p.discount > 0 ? `<span class="badge">−${p.discount}%</span>` : dealsOn(p).length ? `<span class="badge">Deal</span>` : (p.bulk || []).length ? `<span class="badge">Bulk deals</span>` : p.new_arrival ? '<span class="badge">New</span>' : ""}</div></div>
     ${hasCol(p) ? `<div class="dots">${p.colors.slice(0, 6).map((c) => `<i style="${swStyle(c)}" title="${esc(c.name)}" ${c.image ? `data-img="${esc(c.image)}"` : ""}></i>`).join("")}${p.colors.length > 6 ? `<span>+${p.colors.length - 6}</span>` : ""}</div>` : ""}
     <div class="cname">${esc(p.name)}</div>
     <div class="clabel">${p.discount > 0 ? "Sale price" : "Price"}</div>
@@ -247,7 +247,9 @@ function drawBuy(p, out) {
     <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = avail(p, s, sel.color); return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
   const status = out ? `<span style="color:var(--err)">Sold out</span>` : sized(p) ? (z ? (left <= (p.low_stock || 0) ? `Only ${left} left in ${fullSize(p, z)}` : `In stock · ${fullSize(p, z)}`) : "Pick a size to see availability") : stockNote(p);
   const dls = dealsOn(p);
+  const bulkBox = (p.bulk || []).length ? `<div class="bulk"><div class="up mut">Bulk deals</div>${p.bulk.map((t) => `<div><span>Buy ${t.qty}+</span><span>${t.percent}% off</span><b>${money(Math.round(price(p) * (100 - t.percent)) / 100)} each</b></div>`).join("")}<p class="mut">Applied automatically at checkout. Mix colors/sizes of this item.</p></div>` : "";
   $("#buybox").innerHTML = `${dls.map(dealTag).join("")}<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
+    ${bulkBox}
     ${colorBox}
     ${out ? `<button class="btn" disabled style="width:100%;margin-top:18px">Sold out</button><a class="btn ghost" style="width:100%;margin-top:10px" href="#/request">Request this item</a>` : `${grid}
     ${!sized(p) || z ? `<label>Quantity</label><div class="qty"><button onclick="pq(-1)" aria-label="Less">−</button><input id="pq" type="number" min="1" max="${left}" value="1"><button onclick="pq(1)" aria-label="More">+</button></div>` : ""}
@@ -408,15 +410,18 @@ window.rmLine = (k) => { bag = bag.filter((x) => lkey(x) !== k); saveBag(); open
 const fee = (ful) => (ful === "shipping" ? Number(C.settings.shipping_cost ?? 10) : ful === "delivery" ? (co && co.quote && co.quote.fee) || 0 : 0);
 const tiers = () => { try { const t = JSON.parse(C.settings.delivery_tiers || "null"); if (Array.isArray(t) && t.length) return t; } catch {} return [[10, 5], [20, 10], [30, 15]]; };
 const tierText = () => tiers().map(([m, f], i, a) => `${i ? a[i - 1][0] + 1 : 0}–${m} min $${f}`).join(" · ");
-const sub = (lines) => lines.reduce((a, l) => a + price(P(l.id)) * l.qty, 0);
+// bulk tiers: the item's total qty across the bag picks the tier
+const bulkPct = (p, q) => (p.bulk || []).reduce((a, t) => (q >= t.qty ? t.percent : a), 0);
+const unit = (lines, l) => { const p = P(l.id), q = lines.filter((x) => x.id === l.id).reduce((a, x) => a + x.qty, 0), pct = bulkPct(p, q); return pct ? Math.round(price(p) * (100 - pct)) / 100 : price(p); };
+const sub = (lines) => lines.reduce((a, l) => a + unit(lines, l) * l.qty, 0);
 const TODAY = () => new Date().toISOString().slice(0, 10);
-const dealFor = (lines) => bestDeal(C.deals, lines.map((l) => ({ pid: l.id, price: price(P(l.id)), qty: l.qty, collections: P(l.id).collections })), TODAY());
+const dealFor = (lines) => bestDeal(C.deals, lines.map((l) => ({ pid: l.id, price: unit(lines, l), qty: l.qty, collections: P(l.id).collections })), TODAY());
 const dealsOn = (p) => (C.deals || []).filter((d) => dealLive(d, TODAY()) && dealFits(d, { pid: p.id, collections: p.collections }));
 const dealTag = (d) => `<div class="deal"><b>Deal</b>${esc(d.name && d.name !== dealLabel(d) ? d.name + " — " + dealLabel(d) : dealLabel(d))}${d.ends ? `<span>Ends ${esc(d.ends)}</span>` : ""}</div>`;
-const lineHTML = (l, editable) => { const p = P(l.id), k = lkey(l); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(limg(p, l))}" alt=""></a>
-  <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(price(p))}</div>
+const lineHTML = (l, editable, all = bag) => { const p = P(l.id), k = lkey(l), u = unit(all, l), bp = bulkPct(p, all.filter((x) => x.id === l.id).reduce((a, x) => a + x.qty, 0)); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(limg(p, l))}" alt=""></a>
+  <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(u)}${bp ? ` <span class="off">Bulk −${bp}%</span>` : ""}</div>
   ${editable ? `<div class="qty" style="margin-top:10px"><button onclick="setQty('${k}',-1)">−</button><input value="${l.qty}" readonly><button onclick="setQty('${k}',1)">+</button></div><button class="rm" onclick="rmLine('${k}')">Remove</button>` : `<div class="mut" style="font-size:12px">Qty ${l.qty}</div>`}</div>
-  <div style="font-size:13px">${money(price(p) * l.qty)}</div></div>`; };
+  <div style="font-size:13px">${money(u * l.qty)}</div></div>`; };
 window.openBag = () => {
   const units = bag.reduce((a, l) => a + l.qty, 0);
   $("#bag").innerHTML = `<div class="dh"><h3>Bag (${units})</h3><button class="x" onclick="closeAll()" aria-label="Close">×</button></div>
@@ -439,14 +444,14 @@ function startCheckout(lines, direct) {
   if (!lines.length) return;
   const prof = { ...LS.get("profile", {}), ...(ME && ME.account ? { name: ME.account.name, email: ME.account.email, ...(ME.account.address ? { address: ME.account.address } : {}) } : {}) };
   co = { lines, direct, ful: ["shipping", "delivery", "pickup"].includes(prof.ful) ? prof.ful : "shipping", key: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(), step: 1,
-    info: { name: prof.name || "", email: prof.email || "", address: prof.address || "", spot: prof.spot || "", notes: "" }, save: true, code: null, disc: 0, codeLabel: "" };
+    info: { name: prof.name || "", email: prof.email || "", address: prof.address || "", spot: prof.spot || "", zelle: prof.zelle || "", notes: "" }, save: true, code: null, disc: 0, codeLabel: "" };
   $("#bag").classList.remove("on"); $("#scrim").classList.remove("on");
   document.body.style.overflow = "hidden"; $("#sheet").classList.add("on"); drawCheckout();
 }
 function summary() {
   const units = co.lines.reduce((a, l) => a + l.qty, 0), s = sub(co.lines), f = fee(co.ful), dl = dealFor(co.lines), da = dl ? dl.amount : 0;
   return `<div><div class="up mut" style="margin-bottom:14px">Order summary</div>
-    ${co.lines.map((l) => lineHTML(l, false)).join("")}
+    ${co.lines.map((l) => lineHTML(l, false, co.lines)).join("")}
     <form id="codeF" class="row" style="flex-wrap:nowrap;margin-top:16px"><input name="c" placeholder="Discount code" value="${esc(co.code || "")}" style="text-transform:uppercase"><button class="btn ghost sm" style="white-space:nowrap">${co.code ? "Change" : "Apply"}</button></form>
     <div class="err" id="codeErr" style="min-height:0"></div>
     <div class="sum" style="margin-top:12px"><div><span>Items</span><span>${units}</span></div><div><span>Subtotal</span><span>${money(s)}</span></div>
@@ -507,6 +512,8 @@ function drawCheckout(err = "") {
       <label>${addrLabel}</label><textarea name="${co.ful === "meetup" ? "spot" : "address"}" rows="3" maxlength="600" ${co.ful === "meetup" ? "" : 'autocomplete="street-address"'} placeholder="${addrPh}">${esc(co.ful === "meetup" ? i.spot : i.address)}</textarea>`}
       ${co.ful === "delivery" ? `<div class="quote" id="quoteBox">${quoteHTML()}</div>` : ""}
       ${LS.get("profile", {}).address && (co.ful === "delivery" || co.ful === "shipping") ? `<p class="mut" style="font-size:12px;margin-top:6px">Using your saved address.</p>` : ""}
+      <label>Name on your Zelle account</label><input name="zelle" value="${esc(i.zelle || "")}" maxlength="120" placeholder="Exactly as it shows on Zelle" autocomplete="off">
+      <p class="mut" style="font-size:12px;margin-top:6px">Pay with Zelle after you order — this is how we know the money came from you.</p>
       <label>Notes (optional)</label><textarea name="notes" rows="2" maxlength="1000" placeholder="Instagram handle, best times, questions…">${esc(i.notes)}</textarea>
       <div class="checks" style="margin-top:14px"><label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px;color:#fff;margin:0"><input type="checkbox" id="saveP" ${co.save ? "checked" : ""}>Save my details for next time</label></div>
       <button class="btn" style="width:100%;margin-top:26px">Review order</button><div class="err">${esc(err)}</div>
@@ -515,18 +522,19 @@ function drawCheckout(err = "") {
     const ta = $('#coF textarea[name=address]'); if (ta && co.ful === "delivery") ta.onchange = () => { keep(); getQuote(); };
     bindCode();
     $("#coF").onsubmit = (e) => { e.preventDefault(); keep(); const v = co.info;
+      if ((v.zelle || "").trim().length < 2) return drawCheckout("Add the name on your Zelle account so we can match your payment.");
       if (!v.name.trim()) return drawCheckout("Please enter your name.");
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email)) return drawCheckout("Please enter a valid email.");
       if (co.ful !== "pickup" && (co.ful === "meetup" ? v.spot : v.address).trim().length < 3) return drawCheckout(co.ful === "meetup" ? "Please add a meetup spot." : "Please enter your address.");
       if (co.ful === "delivery" && (!co.quote?.fee || co.quote.addr !== v.address.trim())) { getQuote(true); return; }
-      if (co.save) LS.set("profile", { name: v.name, email: v.email, address: v.address, spot: v.spot, ful: co.ful }); else LS.set("profile", {});
+      if (co.save) LS.set("profile", { name: v.name, email: v.email, address: v.address, zelle: v.zelle, ful: co.ful }); else LS.set("profile", {});
       co.step = 2; drawCheckout(); $("#sheet").scrollTop = 0; };
   } else if (co.step === 2) {
     const where = co.ful === "meetup" ? i.spot : co.ful === "pickup" ? PICKUP() : i.address;
     $("#sheet").innerHTML = head + `<div class="wrap co"><div>
       <div class="up mut">2 / 2 — Confirm</div>
       <div style="border-top:1px solid var(--line);margin-top:20px">
-        ${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where], i.notes ? ["Notes", i.notes] : null].filter(Boolean).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--line);font-size:13px"><span class="mut">${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
+        ${[["Name", i.name], ["Email", i.email], ["Zelle name", i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where], i.notes ? ["Notes", i.notes] : null].filter(Boolean).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--line);font-size:13px"><span class="mut">${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
       <button class="btn" id="placeBtn" style="width:100%;margin-top:26px">Place order request</button>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="co.step=1;drawCheckout()">Edit details</button><div class="err">${esc(err)}</div>
     </div>${summary()}</div>`;
@@ -554,11 +562,11 @@ async function place() {
   const b = $("#placeBtn"); b.disabled = true; b.textContent = "Placing…";
   const i = co.info, where = co.ful === "meetup" ? i.spot : co.ful === "pickup" ? "" : i.address;
   try {
-    const r = await api("/api/orders", { method: "POST", body: JSON.stringify({ key: co.key, items: co.lines, discount_code: co.code, customer: { name: i.name, email: i.email, fulfillment: co.ful, shipping: where, notes: i.notes } }) });
+    const r = await api("/api/orders", { method: "POST", body: JSON.stringify({ key: co.key, items: co.lines, discount_code: co.code, customer: { name: i.name, email: i.email, zelle_name: i.zelle, fulfillment: co.ful, shipping: where, notes: i.notes } }) });
     if (!co.direct) bag = []; else bag = bag.map((l) => { const x = co.lines.find((y) => lkey(y) === lkey(l)); return x ? { ...l, qty: l.qty - x.qty } : l; }).filter((l) => l.qty > 0);
     saveBag();
     const mine = LS.get("orders", []); mine.unshift({ code: r.code, email: i.email.toLowerCase() }); LS.set("orders", mine.slice(0, 50));
-    const placed = co.lines.map((l) => ({ p: P(l.id), ...l }));
+    const placed = co.lines.map((l, k) => ({ p: P(l.id), ...l, u: r.items?.[k]?.price ?? unit(co.lines, l) }));
     $("#sheet").innerHTML = `<div class="dh" style="position:fixed;top:0;left:0;right:0;background:#000;z-index:2"><h3>Order received</h3><button class="x" onclick="closeAll()">×</button></div>
       <div class="wrap" style="max-width:720px;padding:120px 18px 80px">
         <div class="up mut">Thank you, ${esc(i.name.split(" ")[0])}</div>
@@ -566,9 +574,9 @@ async function place() {
         <div class="code">${esc(r.code)}</div>
         ${zelleBox(r.code, r.total)}
         <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
-        <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
+        <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(x.u)} × ${x.qty}</div></div><div style="font-size:13px">${money(x.u * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
-        <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
+        <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Zelle name", i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
         <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/account'">${ME && ME.account ? "My orders" : "Create account to track"}</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
       </div>`;
     loadCatalogQuiet();

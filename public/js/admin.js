@@ -42,7 +42,7 @@ function renderOverview() {
   const s = [["Total listings", P.length], ["Active", live.filter((p) => p.quantity > 0).length], ["Sold out", P.filter((p) => p.quantity < 1).length],
     ["Units in stock", P.reduce((a, p) => a + p.quantity, 0)], ["Pending orders", D.orders.filter((o) => o.status === "pending").length]];
   $("#ovStats").innerHTML = s.map(([k, v]) => `<div><b>${v}</b><span class="mut up">${k}</span></div>`).join("");
-  $("#ovOrders").innerHTML = D.orders.slice(0, 8).map((o) => `<div><span><b>${o.confirmation_code}</b> · ${esc(o.customer_name)}</span><span class="mut">${money(o.total)} · ${o.status}</span></div>`).join("") || `<p class="mut">No orders yet.</p>`;
+  $("#ovOrders").innerHTML = D.orders.slice(0, 8).map((o) => `<div><span><b>${o.confirmation_code}</b> · ${esc(o.customer_name)}${o.zelle_name ? ` <span class="mut">(Zelle: ${esc(o.zelle_name)})</span>` : ""}</span><span class="mut">${money(o.total)} · ${o.status}</span></div>`).join("") || `<p class="mut">No orders yet.</p>`;
   $("#ovLog").innerHTML = D.log.map((l) => `<div><span>${esc(l.action)} <span class="mut">${esc(l.detail || "")}</span></span><span class="mut">${when(l.created_at)}</span></div>`).join("") || `<p class="mut">Nothing yet.</p>`;
 }
 
@@ -212,3 +212,6 @@ window.tgTest = async () => {
   try { const r = await post("/api/admin/telegram-test"); $("#tgOut").textContent = r.ok ? "Sent ✓ — check your phone" : `Failed: ${r.description || "unknown"}${r.error_code ? " (" + r.error_code + ")" : ""} · token ${r.token_shape || "?"}${r.chat_len != null ? " · chat id " + r.chat_len + " chars" : ""}`; }
   catch (e) { $("#tgOut").textContent = e.message; }
 };
+
+// collapsible overview panels (state remembered)
+$$("details.ovp").forEach((d) => { try { if (localStorage.getItem("njr_ovp_" + d.id) === "0") d.open = false; } catch {} d.addEventListener("toggle", () => { try { localStorage.setItem("njr_ovp_" + d.id, d.open ? "1" : "0"); } catch {} }); });

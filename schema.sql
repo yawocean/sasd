@@ -70,3 +70,6 @@ CREATE TABLE IF NOT EXISTS acct_sessions (token_hash TEXT PRIMARY KEY, account_i
 ALTER TABLE orders ADD COLUMN account_id TEXT;
 
 ALTER TABLE orders ADD COLUMN stock_taken INTEGER DEFAULT 0;
+
+ALTER TABLE products ADD COLUMN bulk TEXT DEFAULT '[]';
+ALTER TABLE orders ADD COLUMN zelle_name TEXT;
