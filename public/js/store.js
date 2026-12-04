@@ -114,17 +114,17 @@ function viewHome() {
   $("#view").innerHTML = `
   <section class="hero" style="padding-top:0">
     <div class="wrap">
-      <div class="up mut reveal" style="margin-bottom:18px">Est. North Jersey — Authenticated resale</div>
-      <h1 class="reveal">North Jersey<br><b>Resells</b></h1>
-      <p class="reveal">Hoodies, tees, joggers and everyday essentials. Every piece hand-checked — shipped, delivered, or picked up in Passaic.</p>
-      <div class="row reveal"><a class="btn" href="#/shop">Shop all products</a><a class="btn ghost" href="#/request">Request an item</a></div>
+      <div class="up mut reveal" style="margin-bottom:18px">${esc(s.home_kicker || "Est. North Jersey — Authenticated resale")}</div>
+      <h1 class="reveal">${esc(s.home_title1 || "North Jersey")}<br><b>${esc(s.home_title2 || "Resells")}</b></h1>
+      <p class="reveal">${esc(s.home_sub || "Hoodies, tees, joggers and everyday essentials. Every piece hand-checked — shipped, delivered, or picked up in Passaic.")}</p>
+      <div class="row reveal"><a class="btn" href="#/shop">${esc(s.home_btn1 || "Shop all products")}</a><a class="btn ghost" href="#/request">${esc(s.home_btn2 || "Request an item")}</a></div>
     </div>
     <div class="scrollcue">SCROLL<i></i></div>
   </section>
   <div class="wrap reveal"><div class="trust">
-    <div><b>Authenticated</b><span>Every item inspected</span></div>
-    <div><b>Shipping ${money(s.shipping_cost ?? 10)}</b><span>USPS, anywhere in the US</span></div><div><b>Local delivery</b><span>From $${tiers()[0][1]} · we drive it</span></div>
-    <div><b>Free pickup</b><span>Passaic, NJ</span></div>
+    <div><b>${esc(s.home_t1 || "Authenticated")}</b><span>${esc(s.home_s1 || "Every item inspected")}</span></div>
+    <div><b>${esc(s.home_t2 || "Shipping " + money(s.shipping_cost ?? 10))}</b><span>${esc(s.home_s2 || "USPS, anywhere in the US")}</span></div><div><b>${esc(s.home_t3 || "Local delivery")}</b><span>${esc(s.home_s3 || "From $" + tiers()[0][1] + " · we drive it")}</span></div>
+    <div><b>${esc(s.home_t4 || "Free pickup")}</b><span>${esc(s.home_s4 || "Passaic, NJ")}</span></div>
     
   </div></div>
   <section><div class="wrap">

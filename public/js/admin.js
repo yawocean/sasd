@@ -43,7 +43,7 @@ function renderOverview() {
     ["Units in stock", P.reduce((a, p) => a + p.quantity, 0)], ["Pending orders", D.orders.filter((o) => o.status === "pending").length]];
   $("#ovStats").innerHTML = s.map(([k, v]) => `<div><b>${v}</b><span class="mut up">${k}</span></div>`).join("");
   $("#ovOrders").innerHTML = D.orders.slice(0, 8).map((o) => `<div><span><button class="xdel" title="Delete order" onclick="event.stopPropagation();delOrder('${o.id}','${o.confirmation_code}')">×</button><b>${o.confirmation_code}</b> · ${esc(o.customer_name)}${o.zelle_name ? ` <span class="mut">(Zelle: ${esc(o.zelle_name)})</span>` : ""}</span><span class="mut">${money(o.total)} · ${o.status}</span></div>`).join("") || `<p class="mut">No orders yet.</p>`;
-  $("#ovLog").innerHTML = D.log.map((l) => `<div><span>${esc(l.action)} <span class="mut">${esc(l.detail || "")}</span></span><span class="mut">${when(l.created_at)}</span></div>`).join("") || `<p class="mut">Nothing yet.</p>`;
+  $("#ovLog").innerHTML = D.log.map((l) => `<div><span>${esc(l.action)} <span class="mut">${esc(l.detail || "")}</span></span><span class="mut">${when(l.created_at)} <button class="btn ghost sm" title="Delete" onclick="run(()=>del('/api/admin/log/${l.id}'))">×</button></span></div>`).join("") + (D.log.length ? `<p style="margin-top:12px"><button class="btn danger sm" onclick="confirm('Clear all recent activity?')&&run(()=>del('/api/admin/log/all'),'Activity cleared')">Clear all activity</button></p>` : "") || `<p class="mut">Nothing yet.</p>`;
 }
 
 // ---------- products ----------
@@ -182,16 +182,18 @@ function renderTestimonials() {
 
 // ---------- settings ----------
 let aboutImg = "";
+const HOME_KEYS = ["home_kicker", "home_title1", "home_title2", "home_sub", "home_btn1", "home_btn2", "home_t1", "home_s1", "home_t2", "home_s2", "home_t3", "home_s3", "home_t4", "home_s4"];
 function renderSettings() {
   const s = D.settings; aboutImg = s.about_image || "";
   $("#sAboutTitle").value = s.about_title || ""; $("#sAboutText").value = s.about_text || ""; $("#sAboutImg").src = aboutImg;
   try { $("#sBulk").value = JSON.parse(s.default_bulk ?? '[{"qty":10,"percent":10},{"qty":20,"percent":15},{"qty":50,"percent":20}]').map((t) => t.qty + ":" + t.percent).join(", "); } catch { $("#sBulk").value = ""; }
+  HOME_KEYS.forEach((k) => ($("#" + k).value = s[k] || ""));
   $("#sIg").value = s.instagram || ""; $("#sShip").value = s.shipping_cost ?? 10; $("#sPick").value = s.pickup_address || ""; $("#sLL").value = s.delivery_origin_ll || "";
   try { tiersE = JSON.parse(s.delivery_tiers || "null") || [[10, 5], [20, 10], [30, 15]]; } catch { tiersE = [[10, 5], [20, 10], [30, 15]]; } drawTiers();
-  $("#sMsgs").innerHTML = D.messages.map((m) => `<div style="display:block"><b>${esc(m.name)}</b> <a class="mut" href="mailto:${esc(m.email)}">${esc(m.email)}</a> <span class="mut" style="float:right">${when(m.created_at)}</span><p class="mut" style="margin-top:4px;white-space:pre-wrap">${esc(m.message)}</p></div>`).join("") || `<p class="mut">No messages yet.</p>`;
+  $("#sMsgs").innerHTML = D.messages.map((m) => `<div style="display:block"><b>${esc(m.name)}</b> <a class="mut" href="mailto:${esc(m.email)}">${esc(m.email)}</a> <span class="mut" style="float:right">${when(m.created_at)}</span><button class="btn danger sm" style="float:right;margin-left:8px" onclick="confirm('Delete this message?')&&run(()=>del('/api/admin/messages/${m.id}'),'Deleted')">Delete</button><p class="mut" style="margin-top:4px;white-space:pre-wrap">${esc(m.message)}</p></div>`).join("") + (D.messages.length ? `<p style="margin-top:12px"><button class="btn danger sm" onclick="confirm('Delete ALL contact messages?')&&run(()=>del('/api/admin/messages/all'),'Messages cleared')">Delete all messages</button></p>` : "") || `<p class="mut">No messages yet.</p>`;
 }
 $("#sAboutUp").onchange = async (e) => { try { toast("Uploading…"); aboutImg = await upload(e.target.files[0], "about"); $("#sAboutImg").src = aboutImg; toast("Image ready — click Save"); } catch (err) { toast(err.message); } };
-window.saveSettings = () => run(() => post("/api/admin/settings", { about_title: $("#sAboutTitle").value, about_text: $("#sAboutText").value, about_image: aboutImg, instagram: $("#sIg").value.replace(/^@/, ""), default_bulk: JSON.stringify($("#sBulk").value.split(",").map((x) => x.split(":").map((n) => +n.trim())).filter(([q, p]) => q >= 2 && p > 0 && p <= 90).map(([qty, percent]) => ({ qty, percent }))), shipping_cost: Math.max(0, +$("#sShip").value || 0), pickup_address: $("#sPick").value.trim(), delivery_origin_ll: $("#sLL").value.trim(), delivery_tiers: JSON.stringify(tiersE.filter(([m]) => +m > 0).sort((a, b) => a[0] - b[0])) }), "Settings saved");
+window.saveSettings = () => run(() => post("/api/admin/settings", { about_title: $("#sAboutTitle").value, about_text: $("#sAboutText").value, about_image: aboutImg, instagram: $("#sIg").value.replace(/^@/, ""), ...Object.fromEntries(HOME_KEYS.map((k) => [k, $("#" + k).value.trim()])), default_bulk: JSON.stringify($("#sBulk").value.split(",").map((x) => x.split(":").map((n) => +n.trim())).filter(([q, p]) => q >= 2 && p > 0 && p <= 90).map(([qty, percent]) => ({ qty, percent }))), shipping_cost: Math.max(0, +$("#sShip").value || 0), pickup_address: $("#sPick").value.trim(), delivery_origin_ll: $("#sLL").value.trim(), delivery_tiers: JSON.stringify(tiersE.filter(([m]) => +m > 0).sort((a, b) => a[0] - b[0])) }), "Settings saved");
 
 // ---------- drawer ----------
 window.openDrawer = (html) => { $("#drawer").innerHTML = html; $("#drawer").classList.add("on"); $("#scrim").classList.add("on"); $("#drawer").scrollTop = 0; };

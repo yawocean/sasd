@@ -555,6 +555,12 @@ async function admin(req, env, path) {
     if (id && m === "PATCH") { await env.DB.prepare(`UPDATE ${t} SET active=? WHERE id=?`).bind(body.active ? 1 : 0, id).run(); return json({ ok: true }); }
     if (id && m === "DELETE") { await env.DB.prepare(`DELETE FROM ${t} WHERE id=?`).bind(id).run(); await log(env, t.slice(0, -1) + " deleted"); return json({ ok: true }); }
   }
+  if ((seg[0] === "messages" || seg[0] === "log") && m === "DELETE") {
+    const tbl = seg[0] === "messages" ? "contact_messages" : "activity_log";
+    if (seg[1] === "all") await env.DB.prepare(`DELETE FROM ${tbl}`).run();
+    else await env.DB.prepare(`DELETE FROM ${tbl} WHERE id=?`).bind(seg[0] === "log" ? +seg[1] || 0 : str(seg[1], 64)).run();
+    return json({ ok: true });
+  }
   if (seg[0] === "orders" && m === "DELETE") {
     // delete one order (seg[1]) or every order ("all"); stock that was taken goes back first
     const ids = seg[1] === "all" ? (await env.DB.prepare("SELECT id FROM orders").all()).results.map((r) => r.id) : [seg[1]];
@@ -646,7 +652,7 @@ async function admin(req, env, path) {
     return json(await sendTelegram(env, "✅ Test from your store — Telegram alerts are working."));
   }
   if (path === "/api/admin/settings" && m === "POST") {
-    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text", "pickup_address", "delivery_origin_ll", "delivery_tiers", "default_bulk"];
+    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text", "pickup_address", "delivery_origin_ll", "delivery_tiers", "default_bulk", "home_kicker", "home_title1", "home_title2", "home_sub", "home_btn1", "home_btn2", "home_t1", "home_s1", "home_t2", "home_s2", "home_t3", "home_s3", "home_t4", "home_s4"];
     await env.DB.batch(Object.entries(body).filter(([k]) => allowed.includes(k)).map(([k, v]) => env.DB.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, str(v, 5000))));
     await log(env, "settings updated");
     return json({ ok: true });
