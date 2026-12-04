@@ -116,7 +116,7 @@ function viewHome() {
     <div class="wrap">
       <div class="up mut reveal" style="margin-bottom:18px">Est. North Jersey — Authenticated resale</div>
       <h1 class="reveal">North Jersey<br><b>Resells</b></h1>
-      <p class="reveal">Sneakers, streetwear and accessories. Every piece hand-checked — shipped, delivered, or picked up in Passaic.</p>
+      <p class="reveal">Hoodies, tees, joggers and everyday essentials. Every piece hand-checked — shipped, delivered, or picked up in Passaic.</p>
       <div class="row reveal"><a class="btn" href="#/shop">Shop all products</a><a class="btn ghost" href="#/request">Request an item</a></div>
     </div>
     <div class="scrollcue">SCROLL<i></i></div>
