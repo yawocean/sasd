@@ -1,3 +1,4 @@
+import { bestDeal } from "./deals.js";
 // North Jersey Resells — Cloudflare Worker: JSON API + R2 media + static site (./public).
 // Bindings (wrangler.toml): DB (D1), MEDIA (R2), ORDER_EMAIL (send_email), ASSETS (static).
 // Secrets: ADMIN_PASSWORD_HASH (from scripts/hash-password.mjs). Vars: ADMIN_EMAIL, MAIL_FROM.
@@ -63,7 +64,7 @@ const salePrice = (p) => Math.round(p.price * (1 - Math.min(100, Math.max(0, p.d
 async function catalog(env, admin) {
   // public: hide inactive, and hide sold-out listings unless "keep listed when sold out" is on
   const where = admin ? "" : "WHERE active=1 AND (quantity>0 OR keep_when_sold_out=1)";
-  const [p, im, pc, c, t, s, sz, pu] = await env.DB.batch([
+  const [p, im, pc, c, t, s, sz, pu, pr] = await env.DB.batch([
     env.DB.prepare(`SELECT * FROM products ${where} ORDER BY created_at DESC`),
     env.DB.prepare("SELECT * FROM product_images ORDER BY display_order"),
     env.DB.prepare("SELECT * FROM product_collections"),
@@ -72,6 +73,7 @@ async function catalog(env, admin) {
     env.DB.prepare("SELECT * FROM settings"),
     env.DB.prepare("SELECT * FROM product_sizes"),
     env.DB.prepare(`SELECT * FROM popups ${admin ? "" : "WHERE active=1"} ORDER BY created_at DESC`),
+    env.DB.prepare(`SELECT * FROM promos ${admin ? "" : "WHERE active=1"} ORDER BY created_at DESC`),
   ]);
   const imgs = {}, cols = {}, sizes = {};
   im.results.forEach((r) => (imgs[r.product_id] ||= []).push(r.image_url));
@@ -79,7 +81,7 @@ async function catalog(env, admin) {
   sz.results.forEach((r) => ((sizes[r.product_id] ||= {})[r.size] = r.quantity));
   const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {}, colors: (() => { try { return JSON.parse(r.colors || "[]"); } catch { return []; } })() }));
   const collections = c.results.map((r) => ({ ...r, count: products.filter((x) => x.active && x.collections.includes(r.id)).length }));
-  return { products, collections, testimonials: t.results, popups: pu.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
+  return { products, collections, testimonials: t.results, popups: pu.results, deals: pr.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
 }
 
 // Returns {code, discount} or {error}
@@ -140,18 +142,22 @@ async function placeOrder(req, env, ctx) {
     i.price = salePrice(p); subtotal += i.price * i.qty;
   }
   subtotal = Math.round(subtotal * 100) / 100;
-  const dc = await evalCode(env, b.discount_code, subtotal);
+  const pcs = await env.DB.prepare(`SELECT * FROM product_collections WHERE product_id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+  const promos = await env.DB.prepare("SELECT * FROM promos WHERE active=1").all();
+  const deal = bestDeal(promos.results, items.map((i) => ({ pid: i.id, price: i.price, qty: i.qty, collections: pcs.results.filter((r) => r.product_id === i.id).map((r) => r.collection_id) })), new Date().toISOString().slice(0, 10));
+  const dealAmt = deal ? deal.amount : 0;
+  const dc = await evalCode(env, b.discount_code, Math.round((subtotal - dealAmt) * 100) / 100);
   if (dc.error) return bad(dc.error, 409);
   const setting = await env.DB.prepare("SELECT value FROM settings WHERE key='shipping_cost'").first();
   const shipCost = ful === "shipping" || ful === "delivery" ? Number(setting?.value ?? 10) : 0;
-  const total = Math.round((subtotal - dc.discount + shipCost) * 100) / 100;
+  const total = Math.round(Math.max(0, subtotal - dealAmt - dc.discount + shipCost) * 100) / 100;
   const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const code = "NJR-" + [...crypto.getRandomValues(new Uint8Array(6))].map((x) => A[x % 32]).join("");
   const orderId = uid();
   // One transaction: CHECK(quantity>=0) on products and product_sizes makes any oversell roll everything back.
   const stmts = [
-    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount),
+    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount,promo,promo_discount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount, deal ? deal.name : null, dealAmt),
   ];
   for (const i of items) {
     const p = map[i.id];
@@ -174,8 +180,8 @@ async function placeOrder(req, env, ctx) {
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
      <p>${esc(name)} · ${esc(email)}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
      <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
-     <p>Subtotal $${subtotal.toFixed(2)}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
-  return json({ code, subtotal, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
+     <p>Subtotal $${subtotal.toFixed(2)}${deal ? `<br>Deal: ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
+  return json({ code, subtotal, deal: deal ? deal.name : null, deal_discount: dealAmt, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
     items: items.map((i) => ({ name: map[i.id].name, size: i.size, color: i.color, qty: i.qty, price: i.price, image: img[i.id] || null })) });
 }
 
@@ -376,6 +382,23 @@ async function admin(req, env, path) {
     }
     if (seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM discount_codes WHERE code=?").bind(decodeURIComponent(seg[1])).run(); return json({ ok: true }); }
   }
+  if (seg[0] === "promos") {
+    if (m === "POST") {
+      const type = ["bxgy", "qty", "spend"].includes(body.type) ? body.type : null; if (!type) return bad("Pick a deal type");
+      const n = (v) => Math.max(0, Number(v) || 0), date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || "") ? v : null);
+      const d = { min_qty: Math.floor(n(body.min_qty)), get_qty: Math.floor(n(body.get_qty)), percent: Math.min(100, n(body.percent)), amount: n(body.amount), min_subtotal: n(body.min_subtotal) };
+      if (type === "bxgy" && !(d.min_qty >= 1 && d.get_qty >= 1 && d.percent > 0)) return bad("Set buy qty, get qty and % off (100 = free)");
+      if (type === "qty" && !(d.min_qty >= 1 && d.percent > 0)) return bad("Set the quantity and % off");
+      if (type === "spend" && !(d.min_subtotal > 0 && (d.amount > 0 || d.percent > 0))) return bad("Set the spend amount and a $ or % off");
+      const scope = ["all", "collection", "product"].includes(body.scope) ? body.scope : "all";
+      const id = str(body.id, 64) || uid();
+      await env.DB.prepare("INSERT INTO promos(id,name,type,min_qty,get_qty,percent,amount,min_subtotal,scope,scope_id,starts,ends,active) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,type=excluded.type,min_qty=excluded.min_qty,get_qty=excluded.get_qty,percent=excluded.percent,amount=excluded.amount,min_subtotal=excluded.min_subtotal,scope=excluded.scope,scope_id=excluded.scope_id,starts=excluded.starts,ends=excluded.ends,active=excluded.active")
+        .bind(id, str(body.name, 80), type, d.min_qty, d.get_qty, d.percent, d.amount, d.min_subtotal, scope, scope === "all" ? null : str(body.scope_id, 64), date(body.starts), date(body.ends), body.active === false ? 0 : 1).run();
+      await log(env, "deal saved", str(body.name, 80) || type);
+      return json({ id });
+    }
+    if (seg[1] && m === "DELETE") { await env.DB.prepare("DELETE FROM promos WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
+  }
   if (seg[0] === "popups") {
     if (m === "POST") {
       const id = str(body.id, 64) || uid(), title = str(body.title, 120); if (!title) return bad("Title required");
@@ -423,7 +446,7 @@ export default {
         const bd = await req.json().catch(() => ({})); const e = str(bd.email, 200).toLowerCase();
         const codes = (Array.isArray(bd.codes) ? bd.codes : []).slice(0, 50).map((c) => str(c, 20).toUpperCase()).filter(Boolean);
         if (!isEmail(e) || !codes.length) return json({ orders: [] });
-        const os = await env.DB.prepare(`SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,shipping_cost,total,status,payment_status,created_at FROM orders WHERE customer_email=? AND confirmation_code IN (${codes.map(() => "?").join(",")}) ORDER BY created_at DESC`).bind(e, ...codes).all();
+        const os = await env.DB.prepare(`SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,promo,promo_discount,shipping_cost,total,status,payment_status,created_at FROM orders WHERE customer_email=? AND confirmation_code IN (${codes.map(() => "?").join(",")}) ORDER BY created_at DESC`).bind(e, ...codes).all();
         if (!os.results.length) return json({ orders: [] });
         const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size,color FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
         return json({ orders: os.results.map(({ id, ...o }) => ({ ...o, items: its.results.filter((i) => i.order_id === id).map(({ order_id, ...i }) => i) })) });

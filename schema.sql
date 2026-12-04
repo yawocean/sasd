@@ -60,3 +60,7 @@ CREATE TABLE IF NOT EXISTS custom_requests(id TEXT PRIMARY KEY, name TEXT NOT NU
 
 ALTER TABLE products ADD COLUMN colors TEXT DEFAULT '[]';
 ALTER TABLE order_items ADD COLUMN color TEXT;
+
+CREATE TABLE IF NOT EXISTS promos (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, min_qty INTEGER DEFAULT 0, get_qty INTEGER DEFAULT 0, percent REAL DEFAULT 0, amount REAL DEFAULT 0, min_subtotal REAL DEFAULT 0, scope TEXT DEFAULT 'all', scope_id TEXT, starts TEXT, ends TEXT, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
+ALTER TABLE orders ADD COLUMN promo TEXT;
+ALTER TABLE orders ADD COLUMN promo_discount REAL DEFAULT 0;

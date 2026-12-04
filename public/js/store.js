@@ -91,7 +91,7 @@ function card(p) {
   const out = p.quantity < 1;
   return `<a class="card reveal ${out ? "out" : ""}" href="#/product/${p.id}">
     <div class="im">${p.images.length ? `<img loading="lazy" src="${esc(pimg(p))}" alt="${esc(p.name)}">${p.images[1] ? `<img loading="lazy" class="alt" src="${esc(p.images[1])}" alt="">` : ""}` : ""}
-      <div class="tags">${out ? '<span class="badge">Sold out</span>' : p.discount > 0 ? `<span class="badge">−${p.discount}%</span>` : p.new_arrival ? '<span class="badge">New</span>' : ""}</div></div>
+      <div class="tags">${out ? '<span class="badge">Sold out</span>' : p.discount > 0 ? `<span class="badge">−${p.discount}%</span>` : dealsOn(p).length ? `<span class="badge">Deal</span>` : p.new_arrival ? '<span class="badge">New</span>' : ""}</div></div>
     ${hasCol(p) ? `<div class="dots">${p.colors.slice(0, 6).map((c) => `<i style="${swStyle(c)}" title="${esc(c.name)}" ${c.image ? `data-img="${esc(c.image)}"` : ""}></i>`).join("")}${p.colors.length > 6 ? `<span>+${p.colors.length - 6}</span>` : ""}</div>` : ""}
     <div class="cname">${esc(p.name)}</div>
     <div class="clabel">${p.discount > 0 ? "Sale price" : "Price"}</div>
@@ -245,7 +245,8 @@ function drawBuy(p, out) {
     <div class="szhead"><span class="up mut">Select size</span>${p.size_type === "shoes" ? `<div class="seg sm">${[["m", "Men"], ["w", "Women"]].map(([k, l]) => `<button class="${sel.sex === k ? "on" : ""}" onclick="sel.sex='${k}';LS.set('sex','${k}');drawBuy(P('${p.id}'),${out})">${l}</button>`).join("")}</div>` : ""}</div>
     <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = avail(p, s, sel.color); return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
   const status = out ? `<span style="color:var(--err)">Sold out</span>` : sized(p) ? (z ? (left <= (p.low_stock || 0) ? `Only ${left} left in ${fullSize(p, z)}` : `In stock · ${fullSize(p, z)}`) : "Pick a size to see availability") : stockNote(p);
-  $("#buybox").innerHTML = `<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
+  const dls = dealsOn(p);
+  $("#buybox").innerHTML = `${dls.map(dealTag).join("")}<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
     ${colorBox}
     ${out ? `<button class="btn" disabled style="width:100%;margin-top:18px">Sold out</button><a class="btn ghost" style="width:100%;margin-top:10px" href="#/request">Request this item</a>` : `${grid}
     ${!sized(p) || z ? `<label>Quantity</label><div class="qty"><button onclick="pq(-1)" aria-label="Less">−</button><input id="pq" type="number" min="1" max="${left}" value="1"><button onclick="pq(1)" aria-label="More">+</button></div>` : ""}
@@ -288,7 +289,7 @@ function orderCard(o) {
     <div><span class="badge ${o.payment_status === "paid" ? "w" : ""}">${o.payment_status}</span> <span class="badge">${cancelled ? "Cancelled" : STEPL[i] || o.status}</span></div></div>
     ${cancelled ? "" : `<div class="steps">${STEPL.map((l, k) => `<div class="${k <= i ? "on" : ""}"><i></i><span>${o.fulfillment !== "delivery" && o.fulfillment !== "shipping" && k === 3 ? "Ready" : l}</span></div>`).join("")}</div>`}
     ${o.items.map((it) => `<div class="li" style="grid-template-columns:56px 1fr auto;padding:10px 0"><img src="${esc(it.image_url || "")}" style="width:56px;height:68px" alt=""><div><div class="nm">${esc(it.product_name)}</div><div class="mut" style="font-size:12px">${it.color ? esc(it.color) + " · " : ""}${it.size ? "Size " + esc(it.size) + " · " : ""}${money(it.unit_price)} × ${it.quantity}</div></div><div style="font-size:13px">${money(it.unit_price * it.quantity)}</div></div>`).join("")}
-    <div class="sum" style="margin-top:10px">${o.discount ? `<div><span>Discount</span><span>−${money(o.discount)}</span></div>` : ""}<div><span>${fulName(o.fulfillment)}</span><span>${o.shipping_cost ? money(o.shipping_cost) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(o.total)}</span></div></div></div>`;
+    <div class="sum" style="margin-top:10px">${o.promo_discount ? `<div><span>Deal · ${esc(o.promo || "")}</span><span>−${money(o.promo_discount)}</span></div>` : ""}${o.discount ? `<div><span>Discount</span><span>−${money(o.discount)}</span></div>` : ""}<div><span>${fulName(o.fulfillment)}</span><span>${o.shipping_cost ? money(o.shipping_cost) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(o.total)}</span></div></div></div>`;
 }
 const fulName = (f) => ({ delivery: "Delivery", shipping: "Delivery", pickup: "Pickup", meetup: "Meetup" }[f] || f);
 
@@ -328,6 +329,10 @@ window.setQty = (k, d) => { const l = bag.find((x) => lkey(x) === k); if (!l) re
 window.rmLine = (k) => { bag = bag.filter((x) => lkey(x) !== k); saveBag(); openBag(); };
 const fee = (ful) => (ful === "delivery" ? Number(C.settings.shipping_cost ?? 10) : 0);
 const sub = (lines) => lines.reduce((a, l) => a + price(P(l.id)) * l.qty, 0);
+const TODAY = () => new Date().toISOString().slice(0, 10);
+const dealFor = (lines) => bestDeal(C.deals, lines.map((l) => ({ pid: l.id, price: price(P(l.id)), qty: l.qty, collections: P(l.id).collections })), TODAY());
+const dealsOn = (p) => (C.deals || []).filter((d) => dealLive(d, TODAY()) && dealFits(d, { pid: p.id, collections: p.collections }));
+const dealTag = (d) => `<div class="deal"><b>Deal</b>${esc(d.name && d.name !== dealLabel(d) ? d.name + " — " + dealLabel(d) : dealLabel(d))}${d.ends ? `<span>Ends ${esc(d.ends)}</span>` : ""}</div>`;
 const lineHTML = (l, editable) => { const p = P(l.id), k = lkey(l); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(pimg(p))}" alt=""></a>
   <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(price(p))}</div>
   ${editable ? `<div class="qty" style="margin-top:10px"><button onclick="setQty('${k}',-1)">−</button><input value="${l.qty}" readonly><button onclick="setQty('${k}',1)">+</button></div><button class="rm" onclick="rmLine('${k}')">Remove</button>` : `<div class="mut" style="font-size:12px">Qty ${l.qty}</div>`}</div>
@@ -338,8 +343,8 @@ window.openBag = () => {
     <div class="db">${bag.length ? bag.map((l) => lineHTML(l, true)).join("") : `<div style="padding:60px 0;text-align:center"><p class="mut">Your bag is empty.</p><button class="btn ghost" style="margin-top:22px" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>`}</div>
     ${bag.length ? `<div class="df"><div class="sum">
       <div><span>Products</span><span>${bag.length}</span></div><div><span>Items</span><span>${units}</span></div>
-      <div><span>Subtotal</span><span>${money(sub(bag))}</span></div><div><span>Delivery / pickup / meetup</span><span>At checkout</span></div></div>
-      <button class="btn" style="width:100%;margin-top:18px" onclick="checkout()">Checkout · ${money(sub(bag))}</button>
+      <div><span>Subtotal</span><span>${money(sub(bag))}</span></div>${(() => { const d = dealFor(bag); return d ? `<div><span>Deal · ${esc(d.name)}</span><span>−${money(d.amount)}</span></div>` : ""; })()}<div><span>Delivery / pickup / meetup</span><span>At checkout</span></div></div>
+      <button class="btn" style="width:100%;margin-top:18px" onclick="checkout()">Checkout · ${money(sub(bag) - (dealFor(bag)?.amount || 0))}</button>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="closeAll()">Continue shopping</button></div>` : ""}`;
   $("#bag").classList.add("on"); $("#scrim").classList.add("on");
 };
@@ -359,22 +364,23 @@ function startCheckout(lines, direct) {
   document.body.style.overflow = "hidden"; $("#sheet").classList.add("on"); drawCheckout();
 }
 function summary() {
-  const units = co.lines.reduce((a, l) => a + l.qty, 0), s = sub(co.lines), f = fee(co.ful);
+  const units = co.lines.reduce((a, l) => a + l.qty, 0), s = sub(co.lines), f = fee(co.ful), dl = dealFor(co.lines), da = dl ? dl.amount : 0;
   return `<div><div class="up mut" style="margin-bottom:14px">Order summary</div>
     ${co.lines.map((l) => lineHTML(l, false)).join("")}
     <form id="codeF" class="row" style="flex-wrap:nowrap;margin-top:16px"><input name="c" placeholder="Discount code" value="${esc(co.code || "")}" style="text-transform:uppercase"><button class="btn ghost sm" style="white-space:nowrap">${co.code ? "Change" : "Apply"}</button></form>
     <div class="err" id="codeErr" style="min-height:0"></div>
     <div class="sum" style="margin-top:12px"><div><span>Items</span><span>${units}</span></div><div><span>Subtotal</span><span>${money(s)}</span></div>
+    ${dl ? `<div><span>Deal · ${esc(dl.name)}</span><span>−${money(da)}</span></div>` : ""}
     ${co.disc ? `<div><span>Discount · ${esc(co.code)} (${esc(co.codeLabel)}) <a href="#" onclick="co.code=null;co.disc=0;drawCheckout();return false" style="border-bottom:1px solid #555">remove</a></span><span>−${money(co.disc)}</span></div>` : ""}
     <div><span>${fulName(co.ful)}</span><span>${f ? money(f) : "Free"}</span></div>
-    <div class="tot"><span>Total</span><span>${money(Math.max(0, s - co.disc) + f)}</span></div></div>
+    <div class="tot"><span>Total</span><span>${money(Math.max(0, s - da - co.disc) + f)}</span></div></div>
     <p class="mut" style="font-size:12px;margin-top:16px;line-height:1.6">This is an order request. No payment is taken on the site — we'll reach out to arrange payment before handing it off.</p></div>`;
 }
 function bindCode() {
   $("#codeF").onsubmit = async (e) => {
     e.preventDefault(); keep(); const c = e.target.c.value.trim(); $("#codeErr").textContent = "";
     if (!c) { co.code = null; co.disc = 0; return drawCheckout(); }
-    try { const r = await api("/api/discount", { method: "POST", body: JSON.stringify({ code: c, subtotal: sub(co.lines) }) }); co.code = r.code; co.disc = r.discount; co.codeLabel = r.label; drawCheckout(); toast("Code applied"); }
+    try { const r = await api("/api/discount", { method: "POST", body: JSON.stringify({ code: c, subtotal: sub(co.lines) - (dealFor(co.lines)?.amount || 0) }) }); co.code = r.code; co.disc = r.discount; co.codeLabel = r.label; drawCheckout(); toast("Code applied"); }
     catch (err) { $("#codeErr").textContent = err.message; }
   };
 }
@@ -436,7 +442,7 @@ async function place() {
         <div class="code">${esc(r.code)}</div>
         <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/orders" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
         <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(pimg(x.p))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
-        <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
+        <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
         <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : "Address", where]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
         <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/orders'">My orders</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
       </div>`;

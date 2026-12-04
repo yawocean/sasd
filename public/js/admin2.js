@@ -4,7 +4,7 @@ const sized = (p) => p.size_type && p.size_type !== "none";
 const sale = (p) => Math.round(p.price * (1 - (p.discount || 0) / 100) * 100) / 100;
 
 const _ra2 = renderAll;
-renderAll = function () { _ra2(); renderSales(); renderCodes(); renderPopups(); renderRequests(); };
+renderAll = function () { _ra2(); renderDeals(); renderSales(); renderCodes(); renderPopups(); renderRequests(); };
 
 // ---------- products table (override) ----------
 renderProducts = function () {
@@ -223,3 +223,55 @@ function openPicker(anchor, cur, onPick) {
   d.querySelector(".btn").onclick = use; inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); use(); } if (e.key === "Escape") closePicker(); };
   setTimeout(() => document.addEventListener("click", function off(e) { if (!d.contains(e.target)) { closePicker(); document.removeEventListener("click", off); } }), 0);
 }
+
+// ---------- automatic deals ----------
+const scopeName = (d) => d.scope === "product" ? "Only: " + (D.products.find((p) => p.id === d.scope_id)?.name || "deleted listing") : d.scope === "collection" ? "Collection: " + (D.collections.find((c) => c.id === d.scope_id)?.name || "deleted collection") : "Whole store";
+function renderDeals() {
+  const td = new Date().toISOString().slice(0, 10);
+  $("#dlGrid").innerHTML = (D.deals || []).map((d) => `<div class="pucard dealcard">
+    <div class="row" style="justify-content:space-between"><span class="mut" style="font-size:12px">${esc(d.name || "Deal")}</span>${dealLive(d, td) ? '<span class="badge w">Live</span>' : d.active && d.starts > td ? '<span class="badge">Scheduled</span>' : '<span class="badge">Off</span>'}</div>
+    <div class="big">${esc(dealLabel(d))}</div>
+    <div class="mut" style="font-size:12px">${esc(scopeName(d))}${d.starts || d.ends ? ` · ${d.starts || "now"} → ${d.ends || "no end"}` : ""}</div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost sm" onclick="editDeal('${d.id}')">Edit</button>
+    <button class="btn ghost sm" onclick="toggleDeal('${d.id}')">${d.active ? "Turn off" : "Turn on"}</button>
+    <button class="btn danger sm" onclick="confirm('Delete this deal?')&&run(()=>del('/api/admin/promos/${d.id}'),'Deal deleted')">Delete</button></div></div>`).join("") || `<p class="mut" style="font-size:13px">No deals yet — click “New deal”.</p>`;
+}
+window.toggleDeal = (id) => { const d = D.deals.find((x) => x.id === id); run(() => post("/api/admin/promos", { ...d, active: !d.active }), d.active ? "Deal off" : "Deal live"); };
+window.editDeal = function (id) {
+  const d = (D.deals || []).find((x) => x.id === id) || { name: "", type: "bxgy", min_qty: 1, get_qty: 1, percent: 100, amount: 0, min_subtotal: 0, scope: "all", scope_id: "", starts: "", ends: "", active: 1 };
+  let type = d.type, scope = d.scope || "all";
+  const TYPES = [["bxgy", "Buy X, get Y", "BOGO, buy 2 get 1 half off…"], ["qty", "Buy more, save %", "Buy 2+, get 10% off…"], ["spend", "Spend & save", "Spend $200, get $20 off…"]];
+  openDrawer(`<div class="head"><h2>${id ? "Edit deal" : "New deal"}</h2><button class="btn ghost sm" onclick="closeDrawer()">Close</button></div>
+    <form id="dlf">
+      <label>Deal type</label><div class="dtype">${TYPES.map(([k, l, h]) => `<button type="button" data-t="${k}" class="${type === k ? "on" : ""}"><b>${l}</b><span>${h}</span></button>`).join("")}</div>
+      <div id="dlFields"></div>
+      <label>Applies to</label><select name="scope"><option value="all">Whole store</option><option value="collection">One collection</option><option value="product">One listing</option></select>
+      <div id="dlScope"></div>
+      <div class="g2"><div><label>Starts (optional)</label><input type="date" name="starts" value="${d.starts || ""}"></div><div><label>Ends (optional)</label><input type="date" name="ends" value="${d.ends || ""}"></div></div>
+      <label>Name (optional)</label><input name="name" value="${esc(d.name || "")}" maxlength="80" placeholder="e.g. Black Friday BOGO">
+      <div class="checks" style="margin-top:12px"><label><input type="checkbox" name="active" ${d.active ? "checked" : ""}>Live</label></div>
+      <div class="dprev" id="dlPrev"></div>
+      <button class="btn" style="width:100%;margin-top:22px">Save deal</button>
+    </form>`);
+  const f = $("#dlf"); f.scope.value = scope;
+  const num = (n, l, v, extra = "") => `<div><label>${l}</label><input name="${n}" type="number" min="0" step="any" value="${v ?? ""}" ${extra}></div>`;
+  const drawFields = () => {
+    $("#dlFields").innerHTML = type === "bxgy"
+      ? `<div class="g3">${num("min_qty", "Buy (qty)", d.min_qty || 1)}${num("get_qty", "Get (qty)", d.get_qty || 1)}${num("percent", "% off those (100 = free)", d.percent || 100, 'max="100"')}</div>`
+      : type === "qty" ? `<div class="g2">${num("min_qty", "Buy at least (qty)", d.min_qty || 2)}${num("percent", "% off", d.percent || 10, 'max="100"')}</div>`
+      : `<div class="g3">${num("min_subtotal", "Spend at least ($)", d.min_subtotal || 100)}${num("amount", "$ off", d.amount || "")}${num("percent", "or % off", d.amount > 0 ? "" : d.percent || "", 'max="100"')}</div><p class="mut" style="font-size:12px">Fill $ off or % off.</p>`;
+    $$("#dlFields input").forEach((i) => (i.oninput = prev)); prev();
+  };
+  const drawScope = () => {
+    scope = f.scope.value;
+    $("#dlScope").innerHTML = scope === "collection" ? `<select name="scope_id" style="margin-top:8px">${D.collections.map((c) => `<option value="${c.id}" ${c.id === d.scope_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`
+      : scope === "product" ? `<select name="scope_id" style="margin-top:8px">${D.products.map((p) => `<option value="${p.id}" ${p.id === d.scope_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>` : "";
+    prev();
+  };
+  const vals = () => { const o = Object.fromEntries(new FormData(f)); return { ...d, ...o, type, active: !!f.active.checked, scope_id: o.scope_id || null }; };
+  function prev() { const v = vals(); $("#dlPrev").innerHTML = `<span class="mut" style="font-size:11px;letter-spacing:.14em;text-transform:uppercase">Shoppers see</span><div style="margin-top:6px">${esc(dealLabel({ ...v, min_qty: +v.min_qty, get_qty: +v.get_qty, percent: +v.percent, amount: +v.amount, min_subtotal: +v.min_subtotal }))} · ${esc(scopeName(v))}</div>`; }
+  $$(".dtype button").forEach((b) => (b.onclick = () => { type = b.dataset.t; $$(".dtype button").forEach((x) => x.classList.toggle("on", x === b)); drawFields(); }));
+  f.scope.onchange = drawScope; f.oninput = prev;
+  drawFields(); drawScope();
+  f.onsubmit = async (e) => { e.preventDefault(); await run(() => post("/api/admin/promos", vals()), "Deal saved"); closeDrawer(); };
+};

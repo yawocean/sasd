@@ -256,3 +256,6 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .colsw:hover{border-color:#777}
 .colsw.on{border-color:#fff}.colsw.on i{border-color:#fff}
 .colsw.soldc{opacity:.35;cursor:not-allowed}.colsw.soldc span{text-decoration:line-through}
+.deal{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px;padding:12px 14px;border:1px dashed #555;font-size:13px}
+.deal b{font-weight:500;font-size:10px;letter-spacing:.16em;text-transform:uppercase;background:#fff;color:#000;padding:3px 7px}
+.deal span{margin-left:auto;font-size:11px;color:var(--mut)}
