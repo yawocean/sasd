@@ -21,6 +21,7 @@ const sizeLabel = (p, z, sex = "m") => (p.size_type === "shoes" ? (sex === "w" ?
 const fullSize = (p, z) => (p.size_type === "shoes" ? `US M ${z} / W ${+z + 1.5}` : WORD[z] || z);
 const saveBag = () => { LS.set("bag", bag); LS.set("bagAt", Date.now()); updCount(); };
 const pimg = (p, i = 0) => p.images[i] || p.images[0] || "";
+const limg = (p, l) => ((p.colors || []).find((c) => c.name === l.color)?.image) || pimg(p);
 const IG = () => C.settings.instagram || "north_jerseyresells";
 $("#yr").textContent = new Date().getFullYear();
 
@@ -71,7 +72,7 @@ function route() {
   else if (a === "collections" && !b) { viewCollections(); scrollTo(0, 0); }
   else if (a === "collection") { const c = C.collections.find((x) => x.id === b); c ? viewList(c.name, C.products.filter((p) => p.collections.includes(c.id)), c) : notFound(); scrollTo(0, 0); }
   else if (a === "product") { const p = P(b); p ? viewProduct(p) : notFound(); scrollTo(0, 0); }
-  else if (a === "orders") { viewOrders(); scrollTo(0, 0); }
+  else if (a === "orders" || a === "account") { viewAccount(); scrollTo(0, 0); }
   else notFound();
   onScroll(); reveals();
 }
@@ -122,8 +123,8 @@ function viewHome() {
   </section>
   <div class="wrap reveal"><div class="trust">
     <div><b>Authenticated</b><span>Every item inspected</span></div>
-    <div><b>Delivery ${money(s.shipping_cost ?? 10)}</b><span>Flat rate to your door</span></div>
-    <div><b>Free pickup</b><span>North Jersey</span></div>
+    <div><b>Shipping ${money(s.shipping_cost ?? 10)}</b><span>USPS, anywhere in the US</span></div><div><b>Local delivery</b><span>From $${tiers()[0][1]} · we drive it</span></div>
+    <div><b>Free pickup</b><span>Passaic, NJ</span></div>
     <div><b>Meetups</b><span>Pick a spot that works</span></div>
   </div></div>
   <section><div class="wrap">
@@ -226,7 +227,7 @@ function viewProduct(p) {
         <div class="row" style="gap:10px;margin-top:12px"><span class="vchip">✓ Verified authentic</span>${p.new_arrival ? '<span class="vchip">New arrival</span>' : ""}</div>
         <div id="buybox"></div>
         ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
-        <div class="facts"><div><span class="mut">Condition</span><span>Inspected by hand</span></div><div><span class="mut">Delivery</span><span>${money(C.settings.shipping_cost ?? 10)} flat</span></div><div><span class="mut">Pickup / meetup</span><span>Free · North Jersey</span></div>
+        <div class="facts"><div><span class="mut">Condition</span><span>Inspected by hand</span></div><div><span class="mut">Shipping</span><span>${money(C.settings.shipping_cost ?? 10)} · USPS</span></div><div><span class="mut">Local delivery</span><span>${tierText()}</span></div><div><span class="mut">Pickup / meetup</span><span>Free · North Jersey</span></div>
         ${sized(p) ? `<div><span class="mut">Sizing</span><span>${p.size_type === "shoes" ? "US men's · women's = +1.5" : "Small / Medium / Large"}</span></div>` : ""}
         ${cols.length ? `<div><span class="mut">Collections</span><span>${cols.map((c) => `<a href="#/collection/${c.id}" style="border-bottom:1px solid #555">${esc(c.name)}</a>`).join(", ")}</span></div>` : ""}</div>
       </div></div>
@@ -262,7 +263,78 @@ function drawBuy(p, out) {
 }
 window.drawBuy = drawBuy; window.sel = sel; window.P = P; window.LS = LS;
 
-// ---------- my orders ----------
+// ---------- account ----------
+let ME = null; // {account, orders}
+async function loadMe() { try { ME = await (await fetch("/api/account", { cache: "no-store" })).json(); } catch { ME = { account: null }; } $("#acctLink").textContent = ME.account ? ME.account.name.split(" ")[0] : "Account"; return ME; }
+const pwField = (n, ph, ac) => `<div class="pwf"><input name="${n}" type="password" placeholder="${ph}" autocomplete="${ac}" minlength="8" maxlength="200"><button type="button" class="eye" onclick="const i=this.previousElementSibling;i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'Show':'Hide'">Show</button></div>`;
+async function viewAccount(tab) {
+  $("#view").innerHTML = `<div class="page wrap" style="max-width:900px"><p class="mut">Loading…</p></div>`;
+  await loadMe();
+  const A = ME.account;
+  if (!A) {
+    const t = tab || "in";
+    $("#view").innerHTML = `<div class="page wrap acct">
+      <div class="sh"><div><div class="up">Account</div><h2 style="margin-top:12px">${t === "in" ? "Sign in" : "Create account"}</h2></div></div>
+      <div class="acgrid"><div>
+        <div class="seg" style="margin-bottom:22px"><button class="${t === "in" ? "on" : ""}" onclick="viewAccount('in')">Sign in</button><button class="${t === "up" ? "on" : ""}" onclick="viewAccount('up')">Create account</button></div>
+        <form id="authF" novalidate>
+          ${t === "up" ? `<label>Full name</label><input name="name" autocomplete="name" maxlength="120">` : ""}
+          <label>Email</label><input name="email" type="email" autocomplete="email" maxlength="200" value="${esc(LS.get("profile", {}).email || "")}">
+          <label>Password${t === "up" ? " (8+ characters)" : ""}</label>${pwField("password", "", t === "up" ? "new-password" : "current-password")}
+          <button class="btn" style="width:100%;margin-top:26px">${t === "in" ? "Sign in" : "Create account"}</button><div class="err" id="authErr"></div>
+        </form></div>
+        <div class="acside"><div class="up mut">Why an account</div><ul><li>Every confirmation code in one place</li><li>Track pending &amp; past orders</li><li>Saved address at checkout</li></ul>
+          <p class="mut" style="font-size:13px;margin-top:22px">Ordered as a guest? <a href="#" onclick="guestLookup();return false" style="color:#fff;border-bottom:1px solid #555">Look up an order with its code</a></p></div></div></div>`;
+    $("#authF").onsubmit = async (e) => {
+      e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector(".btn"); $("#authErr").textContent = ""; b.disabled = true;
+      try {
+        await api(t === "in" ? "/api/account/login" : "/api/account/register", { method: "POST", body: JSON.stringify(f) });
+        // link this device's guest orders that match the account email
+        const mine = LS.get("orders", []); for (const o of mine.filter((o) => o.email === f.email.trim().toLowerCase())) { try { await api("/api/account/claim", { method: "POST", body: JSON.stringify({ code: o.code }) }); } catch {} }
+        toast(t === "in" ? "Signed in" : "Account created"); viewAccount();
+      } catch (err) { $("#authErr").textContent = err.message; b.disabled = false; }
+    };
+    return;
+  }
+  const orders = ME.orders || [], open = orders.filter((o) => !["completed", "cancelled"].includes(o.status)), past = orders.filter((o) => ["completed", "cancelled"].includes(o.status));
+  $("#view").innerHTML = `<div class="page wrap acct">
+    <div class="sh"><div><div class="up">Account</div><h2 style="margin-top:12px">Hi, ${esc(A.name.split(" ")[0])}</h2><p class="mut" style="margin-top:10px">${esc(A.email)}</p></div><button class="btn ghost sm" onclick="signOut()">Sign out</button></div>
+    <div class="seg" style="margin-bottom:26px" id="acTabs"><button class="on" data-t="orders">Orders (${orders.length})</button><button data-t="codes">Confirmation codes</button><button data-t="settings">Settings</button></div>
+    <div id="acBody"></div></div>`;
+  const tabs = {
+    orders: () => `${open.length ? `<div class="up mut" style="margin-bottom:12px">Current · ${open.length}</div>${open.map(orderCard).join("")}` : ""}
+      ${past.length ? `<div class="up mut" style="margin:30px 0 12px">Past · ${past.length}</div>${past.map(orderCard).join("")}` : ""}
+      ${orders.length ? "" : empty("No orders yet. Orders you place while signed in show up here.")}${claimForm()}`,
+    codes: () => orders.length ? `<div class="tbl2">${orders.map((o) => `<div class="crow"><b>${esc(o.confirmation_code)}</b><span class="mut">${new Date(o.created_at.replace(" ", "T") + "Z").toLocaleDateString()}</span><span class="badge">${o.status === "cancelled" ? "Cancelled" : STEPL[STEP.indexOf(o.status)] || o.status}</span><span>${money(o.total)}</span><button class="btn ghost sm" onclick="navigator.clipboard?.writeText('${esc(o.confirmation_code)}');toast('Copied')">Copy</button></div>`).join("")}</div>${claimForm()}` : empty("No confirmation codes yet.") + claimForm(),
+    settings: () => `<div class="acgrid"><form id="profF"><div class="up mut">Profile</div>
+        <label>Name</label><input name="name" value="${esc(A.name)}" maxlength="120">
+        <label>Saved address (used at checkout)</label><textarea name="address" rows="3" maxlength="600">${esc(A.address || "")}</textarea>
+        <button class="btn" style="margin-top:20px">Save</button></form>
+      <form id="pwF"><div class="up mut">Change password</div>
+        <label>Current password</label>${pwField("current", "", "current-password")}
+        <label>New password (8+ characters)</label>${pwField("next", "", "new-password")}
+        <label>Repeat new password</label>${pwField("again", "", "new-password")}
+        <button class="btn" style="margin-top:20px">Update password</button><div class="err" id="pwErr"></div></form></div>`,
+  };
+  const show = (k) => {
+    $$("#acTabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === k)); $("#acBody").innerHTML = tabs[k]();
+    $("#claimF") && ($("#claimF").onsubmit = async (e) => { e.preventDefault(); try { await api("/api/account/claim", { method: "POST", body: JSON.stringify({ code: e.target.code.value }) }); toast("Order added"); viewAccount(); } catch (err) { toast(err.message); } });
+    $("#profF") && ($("#profF").onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); try { await api("/api/account/profile", { method: "POST", body: JSON.stringify(f) }); LS.set("profile", { ...LS.get("profile", {}), name: f.name, email: A.email, address: f.address }); toast("Saved"); loadMe(); } catch (err) { toast(err.message); } });
+    $("#pwF") && ($("#pwF").onsubmit = async (e) => {
+      e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); $("#pwErr").textContent = "";
+      if (f.next.length < 8) return ($("#pwErr").textContent = "New password needs at least 8 characters.");
+      if (f.next !== f.again) return ($("#pwErr").textContent = "New passwords don't match.");
+      try { await api("/api/account/password", { method: "POST", body: JSON.stringify({ current: f.current, next: f.next }) }); e.target.reset(); toast("Password updated — other devices signed out"); } catch (err) { $("#pwErr").textContent = err.message; }
+    });
+  };
+  $$("#acTabs button").forEach((b) => (b.onclick = () => show(b.dataset.t))); show("orders");
+}
+const claimForm = () => `<form id="claimF" class="toolbar" style="margin-top:30px;gap:10px"><span class="mut" style="font-size:13px">Ordered before signing up? Add it with its code:</span><input name="code" placeholder="NJR-XXXXXX" style="max-width:200px;text-transform:uppercase"><button class="btn ghost sm">Add order</button></form>`;
+window.viewAccount = viewAccount;
+window.signOut = async () => { try { await api("/api/account/logout", { method: "POST" }); } catch {} ME = null; $("#acctLink").textContent = "Account"; toast("Signed out"); viewAccount(); };
+window.guestLookup = () => viewOrders();
+
+// ---------- guest order lookup ----------
 async function viewOrders() {
   const prof = LS.get("profile", {}), mine = LS.get("orders", []);
   $("#view").innerHTML = `<div class="page wrap" style="max-width:900px"><div class="sh"><div><div class="up">Account</div><h2 style="margin-top:12px">My orders</h2></div></div>
@@ -291,7 +363,8 @@ function orderCard(o) {
     ${o.items.map((it) => `<div class="li" style="grid-template-columns:56px 1fr auto;padding:10px 0"><img src="${esc(it.image_url || "")}" style="width:56px;height:68px" alt=""><div><div class="nm">${esc(it.product_name)}</div><div class="mut" style="font-size:12px">${it.color ? esc(it.color) + " · " : ""}${it.size ? "Size " + esc(it.size) + " · " : ""}${money(it.unit_price)} × ${it.quantity}</div></div><div style="font-size:13px">${money(it.unit_price * it.quantity)}</div></div>`).join("")}
     <div class="sum" style="margin-top:10px">${o.promo_discount ? `<div><span>Deal · ${esc(o.promo || "")}</span><span>−${money(o.promo_discount)}</span></div>` : ""}${o.discount ? `<div><span>Discount</span><span>−${money(o.discount)}</span></div>` : ""}<div><span>${fulName(o.fulfillment)}</span><span>${o.shipping_cost ? money(o.shipping_cost) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(o.total)}</span></div></div></div>`;
 }
-const fulName = (f) => ({ delivery: "Delivery", shipping: "Delivery", pickup: "Pickup", meetup: "Meetup" }[f] || f);
+const fulName = (f) => ({ delivery: "Local delivery", shipping: "Shipping (USPS)", pickup: "Pickup", meetup: "Meetup" }[f] || f);
+const PICKUP = () => C.settings.pickup_address || "Myrtle Ave & Monroe St, Passaic, NJ";
 
 // ---------- testimonials marquee ----------
 let mq = null;
@@ -327,13 +400,15 @@ window.addToBag = (id, qty = 1, size = null, color = null) => {
 };
 window.setQty = (k, d) => { const l = bag.find((x) => lkey(x) === k); if (!l) return; const max = avail(P(l.id), l.size, l.color); l.qty = Math.max(0, Math.min(max, l.qty + d)); if (d > 0 && l.qty === max) toast(`Only ${max} available`); if (!l.qty) bag = bag.filter((x) => x !== l); saveBag(); openBag(); };
 window.rmLine = (k) => { bag = bag.filter((x) => lkey(x) !== k); saveBag(); openBag(); };
-const fee = (ful) => (ful === "delivery" ? Number(C.settings.shipping_cost ?? 10) : 0);
+const fee = (ful) => (ful === "shipping" ? Number(C.settings.shipping_cost ?? 10) : ful === "delivery" ? (co && co.quote && co.quote.fee) || 0 : 0);
+const tiers = () => { try { const t = JSON.parse(C.settings.delivery_tiers || "null"); if (Array.isArray(t) && t.length) return t; } catch {} return [[10, 5], [20, 10], [30, 15]]; };
+const tierText = () => tiers().map(([m, f], i, a) => `${i ? a[i - 1][0] + 1 : 0}–${m} min $${f}`).join(" · ");
 const sub = (lines) => lines.reduce((a, l) => a + price(P(l.id)) * l.qty, 0);
 const TODAY = () => new Date().toISOString().slice(0, 10);
 const dealFor = (lines) => bestDeal(C.deals, lines.map((l) => ({ pid: l.id, price: price(P(l.id)), qty: l.qty, collections: P(l.id).collections })), TODAY());
 const dealsOn = (p) => (C.deals || []).filter((d) => dealLive(d, TODAY()) && dealFits(d, { pid: p.id, collections: p.collections }));
 const dealTag = (d) => `<div class="deal"><b>Deal</b>${esc(d.name && d.name !== dealLabel(d) ? d.name + " — " + dealLabel(d) : dealLabel(d))}${d.ends ? `<span>Ends ${esc(d.ends)}</span>` : ""}</div>`;
-const lineHTML = (l, editable) => { const p = P(l.id), k = lkey(l); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(pimg(p))}" alt=""></a>
+const lineHTML = (l, editable) => { const p = P(l.id), k = lkey(l); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(limg(p, l))}" alt=""></a>
   <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(price(p))}</div>
   ${editable ? `<div class="qty" style="margin-top:10px"><button onclick="setQty('${k}',-1)">−</button><input value="${l.qty}" readonly><button onclick="setQty('${k}',1)">+</button></div><button class="rm" onclick="rmLine('${k}')">Remove</button>` : `<div class="mut" style="font-size:12px">Qty ${l.qty}</div>`}</div>
   <div style="font-size:13px">${money(price(p) * l.qty)}</div></div>`; };
@@ -357,8 +432,8 @@ window.buyNow = (id, qty, size, color) => { const p = P(id); if (sized(p) && !si
 window.checkout = () => startCheckout(bag.map((l) => ({ ...l })), false);
 function startCheckout(lines, direct) {
   if (!lines.length) return;
-  const prof = LS.get("profile", {});
-  co = { lines, direct, ful: prof.ful || "delivery", key: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(), step: 1,
+  const prof = { ...LS.get("profile", {}), ...(ME && ME.account ? { name: ME.account.name, email: ME.account.email, ...(ME.account.address ? { address: ME.account.address } : {}) } : {}) };
+  co = { lines, direct, ful: prof.ful || "shipping", key: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(), step: 1,
     info: { name: prof.name || "", email: prof.email || "", address: prof.address || "", spot: prof.spot || "", notes: "" }, save: true, code: null, disc: 0, codeLabel: "" };
   $("#bag").classList.remove("on"); $("#scrim").classList.remove("on");
   document.body.style.overflow = "hidden"; $("#sheet").classList.add("on"); drawCheckout();
@@ -372,7 +447,7 @@ function summary() {
     <div class="sum" style="margin-top:12px"><div><span>Items</span><span>${units}</span></div><div><span>Subtotal</span><span>${money(s)}</span></div>
     ${dl ? `<div><span>Deal · ${esc(dl.name)}</span><span>−${money(da)}</span></div>` : ""}
     ${co.disc ? `<div><span>Discount · ${esc(co.code)} (${esc(co.codeLabel)}) <a href="#" onclick="co.code=null;co.disc=0;drawCheckout();return false" style="border-bottom:1px solid #555">remove</a></span><span>−${money(co.disc)}</span></div>` : ""}
-    <div><span>${fulName(co.ful)}</span><span>${f ? money(f) : "Free"}</span></div>
+    <div><span>${fulName(co.ful)}${co.ful === "delivery" && co.quote?.minutes ? ` · ≈${co.quote.minutes} min` : ""}</span><span>${co.ful === "delivery" && !co.quote?.fee ? "Enter address" : f ? money(f) : "Free"}</span></div>
     <div class="tot"><span>Total</span><span>${money(Math.max(0, s - da - co.disc) + f)}</span></div></div>
     <p class="mut" style="font-size:12px;margin-top:16px;line-height:1.6">This is an order request. No payment is taken on the site — we'll reach out to arrange payment before handing it off.</p></div>`;
 }
@@ -388,36 +463,41 @@ function drawCheckout(err = "") {
   const i = co.info;
   const head = `<div class="dh" style="position:fixed;top:0;left:0;right:0;background:#000;z-index:2"><h3>Checkout</h3><button class="x" onclick="closeAll()" aria-label="Close">×</button></div>`;
   if (co.step === 1) {
-    const addrLabel = { delivery: "Delivery address", pickup: "Your address (so we can plan the pickup)", meetup: "Meetup spot" }[co.ful];
+    const addrLabel = { shipping: "Shipping address", delivery: "Delivery address", pickup: "", meetup: "Meetup spot" }[co.ful];
     const addrPh = co.ful === "meetup" ? "e.g. Willowbrook Mall entrance, Wayne — or anywhere in North Jersey" : "Street, city, state, ZIP";
     $("#sheet").innerHTML = head + `<div class="wrap co"><form id="coF" novalidate>
       <div class="up mut">1 / 2 — Details</div>
       <label>How do you want it?</label><div class="opts">
-        <button type="button" class="opt ${co.ful === "delivery" ? "on" : ""}" data-f="delivery"><b>Delivery</b>${money(fee("delivery"))} · to your door</button>
-        <button type="button" class="opt ${co.ful === "pickup" ? "on" : ""}" data-f="pickup"><b>Pickup</b>Free · we'll set a time</button>
+        <button type="button" class="opt ${co.ful === "shipping" ? "on" : ""}" data-f="shipping"><b>Shipping</b>${money(Number(C.settings.shipping_cost ?? 10))} · USPS, anywhere in the US</button>
+        <button type="button" class="opt ${co.ful === "delivery" ? "on" : ""}" data-f="delivery"><b>Local delivery</b>$${tiers()[0][1]}–$${tiers().at(-1)[1]} · we drive it to you</button>
+        <button type="button" class="opt ${co.ful === "pickup" ? "on" : ""}" data-f="pickup"><b>Pickup</b>Free · Passaic, NJ</button>
         <button type="button" class="opt ${co.ful === "meetup" ? "on" : ""}" data-f="meetup"><b>Meetup spot</b>Free · you pick the spot</button></div>
       <label>Full name</label><input name="name" value="${esc(i.name)}" maxlength="120" autocomplete="name">
       <label>Email</label><input name="email" type="email" value="${esc(i.email)}" maxlength="200" autocomplete="email">
-      <label>${addrLabel}</label><textarea name="${co.ful === "meetup" ? "spot" : "address"}" rows="3" maxlength="600" ${co.ful === "meetup" ? "" : 'autocomplete="street-address"'} placeholder="${addrPh}">${esc(co.ful === "meetup" ? i.spot : i.address)}</textarea>
-      ${LS.get("profile", {}).address && co.ful !== "meetup" ? `<p class="mut" style="font-size:12px;margin-top:6px">Using your saved address.</p>` : ""}
+      ${co.ful === "pickup" ? `<div class="pickbox"><span class="up mut">Pickup spot</span><b>${esc(PICKUP())}</b><a href="https://maps.google.com/?q=${encodeURIComponent(PICKUP())}" target="_blank" rel="noopener">Open in Maps ↗</a><p class="mut">We'll email you to set a pickup time.</p></div>` : `
+      <label>${addrLabel}</label><textarea name="${co.ful === "meetup" ? "spot" : "address"}" rows="3" maxlength="600" ${co.ful === "meetup" ? "" : 'autocomplete="street-address"'} placeholder="${addrPh}">${esc(co.ful === "meetup" ? i.spot : i.address)}</textarea>`}
+      ${co.ful === "delivery" ? `<div class="quote" id="quoteBox">${quoteHTML()}</div>` : ""}
+      ${LS.get("profile", {}).address && (co.ful === "delivery" || co.ful === "shipping") ? `<p class="mut" style="font-size:12px;margin-top:6px">Using your saved address.</p>` : ""}
       <label>Notes (optional)</label><textarea name="notes" rows="2" maxlength="1000" placeholder="Instagram handle, best times, questions…">${esc(i.notes)}</textarea>
       <div class="checks" style="margin-top:14px"><label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px;color:#fff;margin:0"><input type="checkbox" id="saveP" ${co.save ? "checked" : ""}>Save my details for next time</label></div>
       <button class="btn" style="width:100%;margin-top:26px">Review order</button><div class="err">${esc(err)}</div>
     </form>${summary()}</div>`;
-    $$(".opt").forEach((b) => (b.onclick = () => { keep(); co.ful = b.dataset.f; drawCheckout(); }));
+    $$(".opt").forEach((b) => (b.onclick = () => { keep(); co.ful = b.dataset.f; drawCheckout(); if (co.ful === "delivery" && co.info.address.trim().length > 5 && co.quote?.addr !== co.info.address.trim()) getQuote(); }));
+    const ta = $('#coF textarea[name=address]'); if (ta && co.ful === "delivery") ta.onchange = () => { keep(); getQuote(); };
     bindCode();
     $("#coF").onsubmit = (e) => { e.preventDefault(); keep(); const v = co.info;
       if (!v.name.trim()) return drawCheckout("Please enter your name.");
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email)) return drawCheckout("Please enter a valid email.");
-      if ((co.ful === "meetup" ? v.spot : v.address).trim().length < 3) return drawCheckout(co.ful === "meetup" ? "Please add a meetup spot." : "Please enter your address.");
+      if (co.ful !== "pickup" && (co.ful === "meetup" ? v.spot : v.address).trim().length < 3) return drawCheckout(co.ful === "meetup" ? "Please add a meetup spot." : "Please enter your address.");
+      if (co.ful === "delivery" && (!co.quote?.fee || co.quote.addr !== v.address.trim())) { getQuote(true); return; }
       if (co.save) LS.set("profile", { name: v.name, email: v.email, address: v.address, spot: v.spot, ful: co.ful }); else LS.set("profile", {});
       co.step = 2; drawCheckout(); $("#sheet").scrollTop = 0; };
   } else if (co.step === 2) {
-    const where = co.ful === "meetup" ? i.spot : i.address;
+    const where = co.ful === "meetup" ? i.spot : co.ful === "pickup" ? PICKUP() : i.address;
     $("#sheet").innerHTML = head + `<div class="wrap co"><div>
       <div class="up mut">2 / 2 — Confirm</div>
       <div style="border-top:1px solid var(--line);margin-top:20px">
-        ${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : "Address", where], i.notes ? ["Notes", i.notes] : null].filter(Boolean).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--line);font-size:13px"><span class="mut">${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
+        ${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where], i.notes ? ["Notes", i.notes] : null].filter(Boolean).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--line);font-size:13px"><span class="mut">${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
       <button class="btn" id="placeBtn" style="width:100%;margin-top:26px">Place order request</button>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="co.step=1;drawCheckout()">Edit details</button><div class="err">${esc(err)}</div>
     </div>${summary()}</div>`;
@@ -425,10 +505,25 @@ function drawCheckout(err = "") {
   }
 }
 window.drawCheckout = drawCheckout;
+function quoteHTML() {
+  const q = co.quote;
+  if (!q) return `<span class="mut">Price depends on drive time from Passaic: ${tierText()}. Enter your address to see yours.</span>`;
+  if (q.loading) return `<span class="mut">Checking drive time…</span>`;
+  if (q.error) return `<span style="color:var(--err)">${esc(q.error)}</span>`;
+  return `<b>${money(q.fee)}</b> local delivery · about ${q.minutes} min from Passaic`;
+}
+async function getQuote(thenNext) {
+  const addr = (co.info.address || "").trim(); if (addr.length < 6) { co.quote = null; return drawCheckout(thenNext ? "Please enter your full address." : ""); }
+  co.quote = { loading: true, addr }; const qb = $("#quoteBox"); if (qb) qb.innerHTML = quoteHTML();
+  try { const r = await api("/api/delivery-quote", { method: "POST", body: JSON.stringify({ address: addr }) }); co.quote = { ...r, addr }; }
+  catch (e) { co.quote = { error: e.message, addr }; }
+  if (thenNext && co.quote.fee) { $("#coF").requestSubmit(); return; }
+  drawCheckout();
+}
 function keep() { const f = $("#coF"); if (!f) return; const d = Object.fromEntries(new FormData(f)); co.info = { ...co.info, ...d }; co.save = $("#saveP")?.checked ?? co.save; }
 async function place() {
   const b = $("#placeBtn"); b.disabled = true; b.textContent = "Placing…";
-  const i = co.info, where = co.ful === "meetup" ? i.spot : i.address;
+  const i = co.info, where = co.ful === "meetup" ? i.spot : co.ful === "pickup" ? "" : i.address;
   try {
     const r = await api("/api/orders", { method: "POST", body: JSON.stringify({ key: co.key, items: co.lines, discount_code: co.code, customer: { name: i.name, email: i.email, fulfillment: co.ful, shipping: where, notes: i.notes } }) });
     if (!co.direct) bag = []; else bag = bag.map((l) => { const x = co.lines.find((y) => lkey(y) === lkey(l)); return x ? { ...l, qty: l.qty - x.qty } : l; }).filter((l) => l.qty > 0);
@@ -440,11 +535,11 @@ async function place() {
         <div class="up mut">Thank you, ${esc(i.name.split(" ")[0])}</div>
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
-        <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/orders" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
-        <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(pimg(x.p))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
+        <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
+        <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
-        <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : "Address", where]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
-        <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/orders'">My orders</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
+        <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
+        <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/account'">${ME && ME.account ? "My orders" : "Create account to track"}</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
       </div>`;
     loadCatalogQuiet();
   } catch (e) { await loadCatalogQuiet(); drawCheckout(e.message); }
@@ -479,8 +574,8 @@ function scheduleNudge() {
   setTimeout(function tick() {
     const left = bag.filter((l) => P(l.id));
     if (left.length && nudges < 3 && !document.hidden) {
-      const units = left.reduce((a, l) => a + l.qty, 0), p = P(left[0].id);
-      const ok = showModal(`<div class="popin nudge"><img src="${esc(pimg(p))}" alt="" style="width:72px;height:88px;object-fit:cover;float:left;margin-right:16px">
+      const units = left.reduce((a, l) => a + l.qty, 0), p = P(left[0].id), nimg = limg(p, left[0]);
+      const ok = showModal(`<div class="popin nudge"><img src="${esc(nimg)}" alt="" style="width:72px;height:88px;object-fit:cover;float:left;margin-right:16px">
         <div class="up mut">Still thinking it over?</div><h3 style="margin-top:8px">You've got ${units} item${units > 1 ? "s" : ""} in your bag</h3>
         <p style="clear:both;padding-top:10px">${esc(p.name)}${left.length > 1 ? ` + ${left.length - 1} more` : ""} — stock is limited and pieces go fast.</p>
         <button class="btn" style="width:100%;margin-top:16px" onclick="$('#pop').remove();checkout()">Finish my order · ${money(sub(left))}</button>
@@ -491,7 +586,7 @@ function scheduleNudge() {
   }, (Date.now() - LS.get("bagAt", Date.now())) > 600000 ? 20000 : 45000);
 }
 
-updCount(); route(); loadCatalog();
+updCount(); route(); loadCatalog(); loadMe();
 
 // card swatch hover -> preview that color's photo
 document.addEventListener("mouseover", (e) => {

@@ -96,16 +96,129 @@ async function evalCode(env, raw, subtotal) {
   return { code, discount: Math.round(disc * 100) / 100, label: d.type === "fixed" ? `$${d.value} off` : `${d.value}% off` };
 }
 
+// ---------- local delivery quote: drive time from the pickup spot (OpenStreetMap geocoding + OSRM routing) ----------
+const DEFAULT_PICKUP = "Myrtle Ave & Monroe St, Passaic, NJ 07055";
+const DEFAULT_TIERS = [[10, 5], [20, 10], [30, 15]]; // [max minutes, fee]
+const geoCache = new Map();
+async function geocode(q) {
+  const k = q.toLowerCase().trim(); if (geoCache.has(k)) return geoCache.get(k);
+  const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=" + encodeURIComponent(q), { headers: { "user-agent": "store-delivery-quote/1.0" } });
+  const j = r.ok ? await r.json() : []; const ll = j[0] ? [+j[0].lat, +j[0].lon] : null;
+  if (ll) geoCache.set(k, ll); return ll;
+}
+async function deliverySettings(env) {
+  const rows = await env.DB.prepare("SELECT key,value FROM settings WHERE key IN ('pickup_address','delivery_origin_ll','delivery_tiers')").all();
+  const s = Object.fromEntries(rows.results.map((r) => [r.key, r.value]));
+  let tiers = DEFAULT_TIERS; try { const t = JSON.parse(s.delivery_tiers || "null"); if (Array.isArray(t) && t.length) tiers = t.map(([m, f]) => [+m, +f]).filter(([m, f]) => m > 0 && f >= 0).sort((a, b) => a[0] - b[0]); } catch {}
+  return { pickup: s.pickup_address || DEFAULT_PICKUP, ll: s.delivery_origin_ll || "", tiers };
+}
+async function deliveryQuote(env, address) {
+  address = str(address, 300); if (address.length < 5) return { error: "Enter your full address to get a delivery price" };
+  const cfg = await deliverySettings(env);
+  try {
+    let from = /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cfg.ll) ? cfg.ll.split(",").map(Number) : await geocode(cfg.pickup);
+    if (!from) from = await geocode("Monroe Street, Passaic, NJ");
+    const to = await geocode(address);
+    if (!from || !to) return { error: "Couldn't find that address — check it, or choose shipping or a meetup" };
+    const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${to[1]},${to[0]}?overview=false`);
+    const j = r.ok ? await r.json() : null; const sec = j?.routes?.[0]?.duration;
+    if (!(sec >= 0)) return { error: "Couldn't work out a route — choose shipping or a meetup" };
+    const minutes = Math.max(1, Math.ceil(sec / 60)), tier = cfg.tiers.find(([m]) => minutes <= m);
+    if (!tier) return { error: `That's about ${minutes} min away — too far for local delivery (max ${cfg.tiers.at(-1)[0]} min). Choose shipping or a meetup.`, minutes };
+    return { minutes, fee: tier[1], from };
+  } catch (e) { return { error: "Delivery pricing is unavailable right now — choose shipping or a meetup" }; }
+}
+
+// ---------- customer accounts (separate from admin sessions) ----------
+async function hashPassword(pw) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), it = 100000;
+  const key = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: it }, key, 256);
+  return `pbkdf2$${it}$${b64(salt)}$${b64(bits)}`;
+}
+async function currentAccount(req, env) {
+  const t = cookie(req, "njr_c"); if (!t) return null;
+  return await env.DB.prepare("SELECT a.id,a.email,a.name,a.address FROM acct_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha256(t), Date.now()).first();
+}
+async function startAcctSession(env, id) {
+  const token = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, "");
+  await env.DB.prepare("DELETE FROM acct_sessions WHERE expires_at<?").bind(Date.now()).run();
+  await env.DB.prepare("INSERT INTO acct_sessions VALUES(?,?,?)").bind(await sha256(token), id, Date.now() + 30 * 864e5).run();
+  return { "set-cookie": `njr_c=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 86400}` };
+}
+async function accountOrders(env, acct) {
+  const os = await env.DB.prepare("SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,promo,promo_discount,shipping_cost,total,status,payment_status,created_at FROM orders WHERE account_id=? ORDER BY created_at DESC LIMIT 200").bind(acct.id).all();
+  if (!os.results.length) return [];
+  const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size,color FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
+  return os.results.map(({ id, ...o }) => ({ ...o, items: its.results.filter((i) => i.order_id === id).map(({ order_id, ...i }) => i) }));
+}
+async function account(req, env, path) {
+  const ip = req.headers.get("cf-connecting-ip") || "x", m = req.method;
+  if (m !== "GET" && req.headers.get("x-njr") !== "1") return bad("Bad request", 403);
+  const body = m === "POST" ? await req.json().catch(() => ({})) : {};
+  if (path === "/api/account/register" && m === "POST") {
+    if (!(await rateLimit(env, "reg:" + ip, 5, 3600))) return bad("Too many sign-ups — try later", 429);
+    const email = str(body.email, 200).toLowerCase(), name = str(body.name, 120), pw = String(body.password || "");
+    if (!name || !isEmail(email)) return bad("Add your name and a valid email");
+    if (pw.length < 8 || pw.length > 200) return bad("Password needs at least 8 characters");
+    if (await env.DB.prepare("SELECT 1 FROM accounts WHERE email=?").bind(email).first()) return bad("There's already an account with that email — sign in instead", 409);
+    const id = uid();
+    await env.DB.prepare("INSERT INTO accounts(id,email,name,pw_hash) VALUES(?,?,?,?)").bind(id, email, name, await hashPassword(pw)).run();
+    return json({ ok: true }, 200, await startAcctSession(env, id));
+  }
+  if (path === "/api/account/login" && m === "POST") {
+    if (!(await rateLimit(env, "alog:" + ip, 10, 900))) return bad("Too many tries — wait 15 minutes", 429);
+    const email = str(body.email, 200).toLowerCase();
+    const a = await env.DB.prepare("SELECT id,pw_hash FROM accounts WHERE email=?").bind(email).first();
+    if (!a || !(await verifyPassword(String(body.password || ""), a.pw_hash))) return bad("Wrong email or password", 401);
+    return json({ ok: true }, 200, await startAcctSession(env, a.id));
+  }
+  if (path === "/api/account/logout" && m === "POST") {
+    const t = cookie(req, "njr_c"); if (t) await env.DB.prepare("DELETE FROM acct_sessions WHERE token_hash=?").bind(await sha256(t)).run();
+    return json({ ok: true }, 200, { "set-cookie": "njr_c=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });
+  }
+  const acct = await currentAccount(req, env);
+  if (!acct) return json({ account: null }, path === "/api/account" ? 200 : 401);
+  if (path === "/api/account" && m === "GET") return json({ account: acct, orders: await accountOrders(env, acct) });
+  if (path === "/api/account/profile" && m === "POST") {
+    await env.DB.prepare("UPDATE accounts SET name=?,address=? WHERE id=?").bind(str(body.name, 120) || acct.name, str(body.address, 600), acct.id).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/account/password" && m === "POST") {
+    if (!(await rateLimit(env, "apw:" + ip, 10, 900))) return bad("Too many tries — wait 15 minutes", 429);
+    const nw = String(body.next || "");
+    if (nw.length < 8 || nw.length > 200) return bad("New password needs at least 8 characters");
+    const row = await env.DB.prepare("SELECT pw_hash FROM accounts WHERE id=?").bind(acct.id).first();
+    if (!(await verifyPassword(String(body.current || ""), row.pw_hash))) return bad("Current password is wrong", 401);
+    const t = await sha256(cookie(req, "njr_c"));
+    await env.DB.batch([
+      env.DB.prepare("UPDATE accounts SET pw_hash=? WHERE id=?").bind(await hashPassword(nw), acct.id),
+      env.DB.prepare("DELETE FROM acct_sessions WHERE account_id=? AND token_hash<>?").bind(acct.id, t), // sign out other devices
+    ]);
+    return json({ ok: true });
+  }
+  if (path === "/api/account/claim" && m === "POST") {
+    // link an older order: needs its code AND the same email as the account
+    if (!(await rateLimit(env, "claim:" + ip, 20, 900))) return bad("Too many tries", 429);
+    const code = str(body.code, 20).toUpperCase();
+    const r = await env.DB.prepare("UPDATE orders SET account_id=? WHERE confirmation_code=? AND customer_email=? AND (account_id IS NULL OR account_id=?)").bind(acct.id, code, acct.email, acct.id).run();
+    if (!r.meta.changes) return bad("No order with that code under " + acct.email);
+    return json({ ok: true });
+  }
+  return bad("Not found", 404);
+}
+
 async function placeOrder(req, env, ctx) {
   const ip = req.headers.get("cf-connecting-ip") || "x";
   const b = await req.json().catch(() => null); if (!b) return bad("Bad request");
   const key = str(b.key, 64), name = str(b.customer?.name, 120), email = str(b.customer?.email, 200).toLowerCase();
-  const ful = str(b.customer?.fulfillment, 20), ship = str(b.customer?.shipping, 600), notes = str(b.customer?.notes, 1000);
+  const ful = str(b.customer?.fulfillment, 20); let ship = str(b.customer?.shipping, 600); const notes = str(b.customer?.notes, 1000);
   const dup = key && await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
   if (dup) return json({ code: dup.confirmation_code, duplicate: true });
   if (!key || !name) return bad("Name is required");
   if (!isEmail(email)) return bad("A valid email is required");
   if (!["delivery", "pickup", "meetup", "shipping"].includes(ful)) return bad("Choose delivery, pickup or meetup");
+  if (ful === "pickup") ship = "Pickup at " + (await deliverySettings(env)).pickup + (ship ? " — customer address: " + ship : "");
   if (ship.length < 3) return bad(ful === "meetup" ? "Add a meetup spot" : "Address is required");
   const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), size: i.size ? str(i.size, 10) : null, color: i.color ? str(i.color, 40) : null, qty: parseInt(i.qty) })) : [];
   if (!items.length || items.some((i) => !(i.qty > 0 && i.qty <= 99))) return bad("Your bag is empty");
@@ -149,20 +262,21 @@ async function placeOrder(req, env, ctx) {
   const dc = await evalCode(env, b.discount_code, Math.round((subtotal - dealAmt) * 100) / 100);
   if (dc.error) return bad(dc.error, 409);
   const setting = await env.DB.prepare("SELECT value FROM settings WHERE key='shipping_cost'").first();
-  const shipCost = ful === "shipping" || ful === "delivery" ? Number(setting?.value ?? 10) : 0;
+  let shipCost = ful === "shipping" ? Number(setting?.value ?? 10) : 0;
+  if (ful === "delivery") { const q = await deliveryQuote(env, ship); if (q.error) return bad(q.error, 409); shipCost = q.fee; ship = `${ship} (≈${q.minutes} min drive)`; }
   const total = Math.round(Math.max(0, subtotal - dealAmt - dc.discount + shipCost) * 100) / 100;
   const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const code = "NJR-" + [...crypto.getRandomValues(new Uint8Array(6))].map((x) => A[x % 32]).join("");
-  const orderId = uid();
+  const orderId = uid(), acct = await currentAccount(req, env);
   // One transaction: CHECK(quantity>=0) on products and product_sizes makes any oversell roll everything back.
   const stmts = [
-    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount,promo,promo_discount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount, deal ? deal.name : null, dealAmt),
+    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount,promo,promo_discount,account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount, deal ? deal.name : null, dealAmt, acct ? acct.id : null),
   ];
   for (const i of items) {
     const p = map[i.id];
     stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size,color) VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .bind(uid(), orderId, p.id, p.name, img[p.id] || null, i.price, i.qty, i.price * i.qty, i.size, i.color));
+      .bind(uid(), orderId, p.id, p.name, (() => { try { return JSON.parse(p.colors || "[]").find((c) => c.name === i.color)?.image || img[p.id] || null; } catch { return img[p.id] || null; } })(), i.price, i.qty, i.price * i.qty, i.size, i.color));
     stmts.push(env.DB.prepare("UPDATE products SET quantity=quantity-?, updated_at=datetime('now') WHERE id=?").bind(i.qty, p.id));
     if (i.vkey) stmts.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity-? WHERE product_id=? AND size=?").bind(i.qty, p.id, i.vkey));
   }
@@ -180,7 +294,7 @@ async function placeOrder(req, env, ctx) {
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
      <p>${esc(name)} · ${esc(email)}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
      <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
-     <p>Subtotal $${subtotal.toFixed(2)}${deal ? `<br>Deal: ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
+     <p>Subtotal $${subtotal.toFixed(2)}${deal ? `<br>Deal: ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "Shipping (USPS)" : "Fee"} $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
   return json({ code, subtotal, deal: deal ? deal.name : null, deal_discount: dealAmt, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
     items: items.map((i) => ({ name: map[i.id].name, size: i.size, color: i.color, qty: i.qty, price: i.price, image: img[i.id] || null })) });
 }
@@ -415,7 +529,7 @@ async function admin(req, env, path) {
     if (m === "DELETE") { await env.DB.prepare("DELETE FROM custom_requests WHERE id=?").bind(seg[1]).run(); return json({ ok: true }); }
   }
   if (path === "/api/admin/settings" && m === "POST") {
-    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text"];
+    const allowed = ["about_title", "about_text", "about_image", "instagram", "shipping_cost", "contact_text", "pickup_address", "delivery_origin_ll", "delivery_tiers"];
     await env.DB.batch(Object.entries(body).filter(([k]) => allowed.includes(k)).map(([k, v]) => env.DB.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, str(v, 5000))));
     await log(env, "settings updated");
     return json({ ok: true });
@@ -450,6 +564,12 @@ export default {
         if (!os.results.length) return json({ orders: [] });
         const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size,color FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
         return json({ orders: os.results.map(({ id, ...o }) => ({ ...o, items: its.results.filter((i) => i.order_id === id).map(({ order_id, ...i }) => i) })) });
+      }
+      if (path === "/api/account" || path.startsWith("/api/account/")) return await account(req, env, path);
+      if (path === "/api/delivery-quote" && req.method === "POST") {
+        if (!(await rateLimit(env, "dq:" + (req.headers.get("cf-connecting-ip") || "x"), 30, 600))) return bad("Too many tries — wait a few minutes", 429);
+        const bd = await req.json().catch(() => ({})); const q = await deliveryQuote(env, bd.address);
+        return q.error ? json({ error: q.error, minutes: q.minutes ?? null }) : json({ minutes: q.minutes, fee: q.fee });
       }
       if (path === "/api/discount" && req.method === "POST") {
         if (!(await rateLimit(env, "code:" + (req.headers.get("cf-connecting-ip") || "x"), 20, 600))) return bad("Too many tries", 429);

@@ -64,3 +64,7 @@ ALTER TABLE order_items ADD COLUMN color TEXT;
 CREATE TABLE IF NOT EXISTS promos (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, min_qty INTEGER DEFAULT 0, get_qty INTEGER DEFAULT 0, percent REAL DEFAULT 0, amount REAL DEFAULT 0, min_subtotal REAL DEFAULT 0, scope TEXT DEFAULT 'all', scope_id TEXT, starts TEXT, ends TEXT, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 ALTER TABLE orders ADD COLUMN promo TEXT;
 ALTER TABLE orders ADD COLUMN promo_discount REAL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, pw_hash TEXT NOT NULL, address TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS acct_sessions (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+ALTER TABLE orders ADD COLUMN account_id TEXT;

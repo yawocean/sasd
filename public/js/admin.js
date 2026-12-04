@@ -184,13 +184,25 @@ let aboutImg = "";
 function renderSettings() {
   const s = D.settings; aboutImg = s.about_image || "";
   $("#sAboutTitle").value = s.about_title || ""; $("#sAboutText").value = s.about_text || ""; $("#sAboutImg").src = aboutImg;
-  $("#sIg").value = s.instagram || ""; $("#sShip").value = s.shipping_cost ?? 10;
+  $("#sIg").value = s.instagram || ""; $("#sShip").value = s.shipping_cost ?? 10; $("#sPick").value = s.pickup_address || ""; $("#sLL").value = s.delivery_origin_ll || "";
+  try { tiersE = JSON.parse(s.delivery_tiers || "null") || [[10, 5], [20, 10], [30, 15]]; } catch { tiersE = [[10, 5], [20, 10], [30, 15]]; } drawTiers();
   $("#sMsgs").innerHTML = D.messages.map((m) => `<div style="display:block"><b>${esc(m.name)}</b> <a class="mut" href="mailto:${esc(m.email)}">${esc(m.email)}</a> <span class="mut" style="float:right">${when(m.created_at)}</span><p class="mut" style="margin-top:4px;white-space:pre-wrap">${esc(m.message)}</p></div>`).join("") || `<p class="mut">No messages yet.</p>`;
 }
 $("#sAboutUp").onchange = async (e) => { try { toast("Uploading…"); aboutImg = await upload(e.target.files[0], "about"); $("#sAboutImg").src = aboutImg; toast("Image ready — click Save"); } catch (err) { toast(err.message); } };
-window.saveSettings = () => run(() => post("/api/admin/settings", { about_title: $("#sAboutTitle").value, about_text: $("#sAboutText").value, about_image: aboutImg, instagram: $("#sIg").value.replace(/^@/, ""), shipping_cost: Math.max(0, +$("#sShip").value || 0) }), "Settings saved");
+window.saveSettings = () => run(() => post("/api/admin/settings", { about_title: $("#sAboutTitle").value, about_text: $("#sAboutText").value, about_image: aboutImg, instagram: $("#sIg").value.replace(/^@/, ""), shipping_cost: Math.max(0, +$("#sShip").value || 0), pickup_address: $("#sPick").value.trim(), delivery_origin_ll: $("#sLL").value.trim(), delivery_tiers: JSON.stringify(tiersE.filter(([m]) => +m > 0).sort((a, b) => a[0] - b[0])) }), "Settings saved");
 
 // ---------- drawer ----------
 window.openDrawer = (html) => { $("#drawer").innerHTML = html; $("#drawer").classList.add("on"); $("#scrim").classList.add("on"); $("#drawer").scrollTop = 0; };
 window.closeDrawer = () => { $("#drawer").classList.remove("on"); $("#scrim").classList.remove("on"); };
 boot();
+
+var tiersE = [[10, 5], [20, 10], [30, 15]];
+function drawTiers() {
+  $("#sTiers").innerHTML = tiersE.map(([m, f], i) => `<div class="tier"><span class="mut">${i ? "Up to" : "0 –"}</span><input type="number" min="1" value="${m}" data-i="${i}" data-k="0"><span class="mut">min → $</span><input type="number" min="0" step="0.5" value="${f}" data-i="${i}" data-k="1"><button type="button" class="btn danger sm" onclick="tiersE.splice(${i},1);drawTiers()">×</button></div>`).join("") + `<p class="mut" style="font-size:12px;margin-top:6px">Farther than the last tier = no local delivery (they can ship or meet up).</p>`;
+  $$("#sTiers input").forEach((el) => (el.oninput = () => (tiersE[el.dataset.i][el.dataset.k] = +el.value)));
+}
+window.addTier = () => { const l = tiersE[tiersE.length - 1] || [0, 0]; tiersE.push([l[0] + 10, l[1] + 5]); drawTiers(); };
+window.testQuote = async () => {
+  $("#sTestOut").textContent = "Checking… (save settings first if you changed the pin or tiers)";
+  try { const r = await post("/api/delivery-quote", { address: $("#sTestAddr").value }); $("#sTestOut").textContent = r.error ? r.error : `≈ ${r.minutes} min drive → $${r.fee} delivery`; } catch (e) { $("#sTestOut").textContent = e.message; }
+};
