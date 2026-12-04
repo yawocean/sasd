@@ -1,0 +1,28 @@
+name = "northjersey-resells"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+rules = [
+  { type = "Text", globs = ["**/*.html", "**/*.css", "**/public/**/*.js"], fallthrough = true },
+  { type = "Data", globs = ["**/*.jpg", "**/*.png"], fallthrough = true },
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "njr-store"
+database_id = "bde9b407-ac06-443e-b7b3-9e5117f66e0d"
+
+# Uncomment once R2 is enabled (photos are stored in D1 until then):
+# [[r2_buckets]]
+# binding = "MEDIA"
+# bucket_name = "njr-media"
+
+# Order + contact emails go to ADMIN_EMAIL (must be a verified address in Email Routing).
+# Uncomment once Email Routing is set up:
+# [[send_email]]
+# name = "ORDER_EMAIL"
+
+[vars]
+ADMIN_EMAIL = ""   # e.g. you@gmail.com (verified destination in Email Routing)
+MAIL_FROM = ""     # e.g. orders@yourdomain.com (domain with Email Routing on)
+# Secret (not here): npx wrangler secret put ADMIN_PASSWORD_HASH

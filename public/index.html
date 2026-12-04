@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>North Jersey Resells</title>
+<meta name="description" content="Authenticated sneakers, streetwear and accessories from North Jersey. $10 flat shipping, free local pickup.">
+<meta name="theme-color" content="#000000">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="preload" as="image" href="/assets/img/hero.jpg">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/store.css">
+</head>
+<body>
+<div class="grain" aria-hidden="true"></div>
+<div class="bg" id="bg" aria-hidden="true"><div class="bg-img"></div><div class="bg-shade" id="bgShade"></div></div>
+
+<header id="nav">
+  <div class="wrap navin">
+    <a href="#/" class="brand">NORTH JERSEY <span>RESELLS</span></a>
+    <nav id="links">
+      <a href="#/">Home</a><a href="#/shop">Shop</a><a href="#/collections">Collections</a><a href="#/about" data-scroll="about">About</a><a href="#/contact" data-scroll="contact">Contact</a>
+    </nav>
+    <div class="navr">
+      <a class="acctbtn" href="#/account" id="acctLink">Account</a><button class="bagbtn" onclick="openBag()" aria-label="Open bag">Bag (<span id="bagCount">0</span>)</button>
+      <button class="menubtn" id="menuBtn" aria-label="Menu"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+
+<main id="view"></main>
+
+<footer>
+  <div class="wrap foot">
+    <div><div class="brand">NORTH JERSEY <span>RESELLS</span></div><p class="mut" style="margin-top:10px;max-width:280px">Authenticated sneakers, streetwear and accessories. Shipped daily from North Jersey.</p></div>
+    <div class="fcol"><span class="up mut">Shop</span><a href="#/shop">All products</a><a href="#/collections">Collections</a></div>
+    <div class="fcol"><span class="up mut">Info</span><a href="#/about" data-scroll="about">About</a><a href="#/contact" data-scroll="contact">Contact</a><a href="#/account">My account &amp; orders</a></div>
+    <div class="fcol"><span class="up mut">Social</span><a id="igLink" href="https://instagram.com/north_jerseyresells" target="_blank" rel="noopener">Instagram</a></div>
+  </div>
+  <div class="wrap copy mut"><span>© <span id="yr"></span> North Jersey Resells</span><span>Orders are requests until payment is arranged.</span></div>
+</footer>
+
+<div class="scrim" id="scrim" onclick="closeAll()"></div>
+<aside class="drawer" id="bag" aria-label="Bag"></aside>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+
+<script src="/js/common.js"></script>
+<script src="/js/deals.js"></script><script src="/js/store.js"></script>
+</body>
+</html>
