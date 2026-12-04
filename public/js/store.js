@@ -360,9 +360,14 @@ function orderCard(o) {
   return `<div class="ocard2"><div class="row" style="justify-content:space-between"><div><b style="letter-spacing:.08em">${esc(o.confirmation_code)}</b> <span class="mut" style="font-size:12px">· ${new Date(o.created_at.replace(" ", "T") + "Z").toLocaleDateString()}</span></div>
     <div><span class="badge ${o.payment_status === "paid" ? "w" : ""}">${o.payment_status}</span> <span class="badge">${cancelled ? "Cancelled" : STEPL[i] || o.status}</span></div></div>
     ${cancelled ? "" : `<div class="steps">${STEPL.map((l, k) => `<div class="${k <= i ? "on" : ""}"><i></i><span>${o.fulfillment !== "delivery" && o.fulfillment !== "shipping" && k === 3 ? "Ready" : l}</span></div>`).join("")}</div>`}
+    ${o.payment_status === "unpaid" && o.status !== "cancelled" ? `<details class="paydet"><summary>Pay with Zelle</summary>${zelleBox(o.confirmation_code, o.total)}</details>` : ""}
     ${o.items.map((it) => `<div class="li" style="grid-template-columns:56px 1fr auto;padding:10px 0"><img src="${esc(it.image_url || "")}" style="width:56px;height:68px" alt=""><div><div class="nm">${esc(it.product_name)}</div><div class="mut" style="font-size:12px">${it.color ? esc(it.color) + " · " : ""}${it.size ? "Size " + esc(it.size) + " · " : ""}${money(it.unit_price)} × ${it.quantity}</div></div><div style="font-size:13px">${money(it.unit_price * it.quantity)}</div></div>`).join("")}
     <div class="sum" style="margin-top:10px">${o.promo_discount ? `<div><span>Deal · ${esc(o.promo || "")}</span><span>−${money(o.promo_discount)}</span></div>` : ""}${o.discount ? `<div><span>Discount</span><span>−${money(o.discount)}</span></div>` : ""}<div><span>${fulName(o.fulfillment)}</span><span>${o.shipping_cost ? money(o.shipping_cost) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(o.total)}</span></div></div></div>`;
 }
+const zelleBox = (code, total) => `<div class="zelle"><img src="/assets/img/zelle.png" alt="Zelle QR code">
+  <div><div class="up mut">Pay with Zelle</div><b class="zt">${total != null ? money(total) : ""}</b>
+  <ol><li>Scan the QR in your bank app</li><li><b>Make sure the name says Jack</b> before you send</li><li>Put <b>${esc(code)}</b> in the memo</li></ol>
+  <p class="mut">We confirm your order once payment comes through.</p></div></div>`;
 const fulName = (f) => ({ delivery: "Local delivery", shipping: "Shipping (USPS)", pickup: "Pickup", meetup: "Meetup" }[f] || f);
 const PICKUP = () => C.settings.pickup_address || "Myrtle Ave & Monroe St, Passaic, NJ";
 
@@ -559,6 +564,7 @@ async function place() {
         <div class="up mut">Thank you, ${esc(i.name.split(" ")[0])}</div>
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
+        ${zelleBox(r.code, r.total)}
         <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
         <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>

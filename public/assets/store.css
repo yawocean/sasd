@@ -279,3 +279,13 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .crow{display:grid;grid-template-columns:1.2fr 1fr auto auto auto;gap:14px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);font-size:13px}
 .crow b{letter-spacing:.08em}
 @media(max-width:760px){.acgrid{grid-template-columns:1fr;gap:36px}.acside{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:26px}.crow{grid-template-columns:1fr auto;}.crow .mut{display:none}.acctbtn{margin-right:14px}}
+
+/* zelle */
+.zelle{display:grid;grid-template-columns:170px 1fr;gap:24px;align-items:center;margin:26px 0;padding:20px;border:1px solid #fff}
+.zelle img{width:100%;display:block;background:#1c2024}
+.zelle .zt{display:block;font-size:28px;font-weight:400;margin:6px 0 4px}
+.zelle ol{margin:10px 0 0;padding-left:18px;font-size:14px;line-height:1.8}
+.zelle p{font-size:12px;margin-top:10px}
+.paydet{margin:14px 0}.paydet summary{cursor:pointer;font-size:11px;letter-spacing:.14em;text-transform:uppercase;border:1px solid #fff;padding:9px 12px;display:inline-block;list-style:none}
+.paydet summary::-webkit-details-marker{display:none}
+@media(max-width:560px){.zelle{grid-template-columns:1fr;text-align:left}.zelle img{max-width:220px;margin:0 auto}}
