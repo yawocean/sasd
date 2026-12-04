@@ -17,7 +17,7 @@ renderProducts = function () {
       : `<div class="qty"><button onclick="stock('${p.id}',-1)">−</button><input type="number" min="0" value="${p.quantity}" onchange="stockSet('${p.id}',this.value)"><button onclick="stock('${p.id}',1)">+</button></div>`;
     return `<tr>
     <td><img class="th" src="${esc(p.images[0] || "")}" alt=""></td>
-    <td><b>${esc(p.name)}</b><div class="mut" style="font-size:12px">${esc(p.category || "")} ${sized(p) ? "· " + (p.size_type === "shoes" ? "US 8–11" : "S/M/L") : ""}</div></td>
+    <td><b>${esc(p.name)}</b><div class="mut" style="font-size:12px">${esc(p.category || "")} ${sized(p) ? "· " + (p.size_type === "shoes" ? "US 8–11" : "Small / Medium / Large") : ""}</div></td>
     <td>${p.discount > 0 ? `${money(sale(p))} <s class="mut">${money(p.price)}</s>` : money(p.price)}</td>
     <td>${stock}</td>
     <td><div class="row">${p.quantity < 1 ? `<span class="badge">Sold out${p.keep_when_sold_out ? " · listed" : " · hidden"}</span>` : ""}${low ? '<span class="badge">Low stock</span>' : ""}${p.discount > 0 ? `<span class="badge w">−${p.discount}%</span>` : ""}${!p.active ? '<span class="badge">Hidden</span>' : ""}${p.featured ? '<span class="badge w">Featured</span>' : ""}${p.new_arrival ? '<span class="badge">New</span>' : ""}</div></td>
@@ -42,7 +42,7 @@ editProduct = function (id) {
         <div><label>Sale (% off)</label><input name="discount" type="number" min="0" max="100" step="1" value="${p.discount || 0}"></div>
         <div><label>Category</label><input name="category" value="${esc(p.category || "")}" placeholder="Sneakers"></div></div>
       <label>Sizes</label>
-      <div class="seg" id="stype">${[["none", "One size"], ["shoes", "Shoes US 8–11"], ["apparel", "S / M / L"]].map(([k, l]) => `<button type="button" data-k="${k}" class="${(p.size_type || "none") === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="seg" id="stype">${[["none", "One size"], ["shoes", "Shoes · US 8–11"], ["apparel", "Clothing · Small / Medium / Large"]].map(([k, l]) => `<button type="button" data-k="${k}" class="${(p.size_type || "none") === k ? "on" : ""}">${l}</button>`).join("")}</div>
       <div id="stockBox"></div>
       <div class="g2"><div><label>When sold out</label><select name="keep_when_sold_out"><option value="1" ${p.keep_when_sold_out ? "selected" : ""}>Keep listed (shows “Sold out”)</option><option value="0" ${p.keep_when_sold_out ? "" : "selected"}>Hide from store</option></select></div>
         <div><label>Low-stock label at</label><select name="low_stock">${[0, 1, 2, 3, 5].map((n) => `<option value="${n}" ${+p.low_stock === n ? "selected" : ""}>${n ? `${n} or fewer left` : "Never show"}</option>`).join("")}</select></div></div>
@@ -61,7 +61,7 @@ editProduct = function (id) {
     $("#stockBox").innerHTML = stype === "none"
       ? `<label>Quantity</label><div class="qty"><button type="button" onclick="const i=$('#pqty');i.value=Math.max(0,+i.value-1)">−</button><input id="pqty" name="quantity" type="number" min="0" value="${p.quantity}"><button type="button" onclick="const i=$('#pqty');i.value=+i.value+1">+</button></div>`
       : `<p class="mut" style="font-size:12px;margin-top:10px">Stock per size${stype === "shoes" ? " (men's US — women's sizes are shown automatically, +1.5)" : ""}. Leave 0 for sizes you don't have.</p>
-         <div class="sizegrid">${SIZESETS[stype].map((z) => `<div><span>${stype === "shoes" ? `M ${z} / W ${+z + 1.5}` : z}</span><input type="number" min="0" data-z="${z}" value="${sz[z] || 0}"></div>`).join("")}</div>`;
+         <div class="sizegrid">${SIZESETS[stype].map((z) => `<div><span>${stype === "shoes" ? `M ${z} / W ${+z + 1.5}` : { S: "Small", M: "Medium", L: "Large" }[z]}</span><input type="number" min="0" data-z="${z}" value="${sz[z] || 0}"></div>`).join("")}</div>`;
     $$("#stockBox [data-z]").forEach((i) => (i.oninput = () => (sz[i.dataset.z] = +i.value || 0)));
   };
   $$("#stype button").forEach((b) => (b.onclick = () => { stype = b.dataset.k; $$("#stype button").forEach((x) => x.classList.toggle("on", x === b)); drawStock(); }));

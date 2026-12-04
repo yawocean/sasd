@@ -241,3 +241,4 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .sum>div>span:first-child{min-width:0}
 .li{min-width:0}.li .nm{overflow-wrap:anywhere}
 .pinfo .row{display:flex;flex-wrap:wrap;gap:8px}
+.szgrid.apparel .sztile{min-height:74px}.szgrid.apparel .sztile b{font-size:15px;letter-spacing:.04em;text-transform:uppercase}

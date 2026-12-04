@@ -9,8 +9,9 @@ const sized = (p) => p && p.size_type && p.size_type !== "none";
 const price = (p) => p.sale_price ?? p.price;
 const lkey = (l) => l.id + "|" + (l.size || "");
 const avail = (p, size) => (sized(p) ? p.sizes[size] || 0 : p.quantity);
-const sizeLabel = (p, z, sex = "m") => (p.size_type === "shoes" ? (sex === "w" ? `W ${+z + 1.5}` : `M ${z}`) : z);
-const fullSize = (p, z) => (p.size_type === "shoes" ? `US M ${z} / W ${+z + 1.5}` : z);
+const WORD = { S: "Small", M: "Medium", L: "Large" };
+const sizeLabel = (p, z, sex = "m") => (p.size_type === "shoes" ? (sex === "w" ? `W ${+z + 1.5}` : `M ${z}`) : WORD[z] || z);
+const fullSize = (p, z) => (p.size_type === "shoes" ? `US M ${z} / W ${+z + 1.5}` : WORD[z] || z);
 const saveBag = () => { LS.set("bag", bag); LS.set("bagAt", Date.now()); updCount(); };
 const pimg = (p, i = 0) => p.images[i] || p.images[0] || "";
 const IG = () => C.settings.instagram || "north_jerseyresells";
@@ -182,7 +183,7 @@ function viewList(title, items, col) {
     <div class="toolbar">
       <input id="fq" placeholder="Search" style="min-width:180px">
       ${cats.length > 1 ? `<select id="fc"><option value="">All categories</option>${cats.map((c) => `<option>${esc(c)}</option>`).join("")}</select>` : ""}
-      ${hasShoes || hasApp ? `<select id="fz"><option value="">All sizes</option>${hasShoes ? SIZESETS.shoes.map((z) => `<option value="${z}">US M ${z} / W ${+z + 1.5}</option>`).join("") : ""}${hasApp ? SIZESETS.apparel.map((z) => `<option>${z}</option>`).join("") : ""}</select>` : ""}
+      ${hasShoes || hasApp ? `<select id="fz"><option value="">All sizes</option>${hasShoes ? SIZESETS.shoes.map((z) => `<option value="${z}">US M ${z} / W ${+z + 1.5}</option>`).join("") : ""}${hasApp ? SIZESETS.apparel.map((z) => `<option value="${z}">${WORD[z]}</option>`).join("") : ""}</select>` : ""}
       <select id="fa"><option value="">All availability</option><option value="in">In stock</option><option value="sale">On sale</option><option value="out">Sold out</option></select>
       <span class="sp"></span>
       <select id="fs"><option value="new">Newest</option><option value="lo">Price: low to high</option><option value="hi">Price: high to low</option><option value="az">A – Z</option></select>
@@ -218,7 +219,7 @@ function viewProduct(p) {
         <div id="buybox"></div>
         ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
         <div class="facts"><div><span class="mut">Condition</span><span>Inspected by hand</span></div><div><span class="mut">Delivery</span><span>${money(C.settings.shipping_cost ?? 10)} flat</span></div><div><span class="mut">Pickup / meetup</span><span>Free · North Jersey</span></div>
-        ${sized(p) ? `<div><span class="mut">Sizing</span><span>${p.size_type === "shoes" ? "US men's · women's = +1.5" : "S / M / L"}</span></div>` : ""}
+        ${sized(p) ? `<div><span class="mut">Sizing</span><span>${p.size_type === "shoes" ? "US men's · women's = +1.5" : "Small / Medium / Large"}</span></div>` : ""}
         ${cols.length ? `<div><span class="mut">Collections</span><span>${cols.map((c) => `<a href="#/collection/${c.id}" style="border-bottom:1px solid #555">${esc(c.name)}</a>`).join(", ")}</span></div>` : ""}</div>
       </div></div>
     ${(() => { const rel = C.products.filter((x) => x.id !== p.id && x.quantity > 0 && x.collections.some((c) => p.collections.includes(c))).slice(0, 4); return rel.length ? `<section style="padding-bottom:40px"><div class="sh"><h2>You may also like</h2></div><div class="grid">${rel.map(card).join("")}</div></section>` : ""; })()}
