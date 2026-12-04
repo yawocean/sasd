@@ -2,10 +2,10 @@ name = "northjersey-resells"
 main = "src/worker.js"
 compatibility_date = "2025-01-01"
 
-[assets]
-directory = "./public"
-binding = "ASSETS"
-run_worker_first = ["/api/*", "/media/*"]
+rules = [
+  { type = "Text", globs = ["**/*.html", "**/*.css", "**/public/**/*.js"], fallthrough = true },
+  { type = "Data", globs = ["**/*.jpg", "**/*.png"], fallthrough = true },
+]
 
 [[d1_databases]]
 binding = "DB"

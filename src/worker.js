@@ -2,6 +2,7 @@
 // Bindings (wrangler.toml): DB (D1), MEDIA (R2), ORDER_EMAIL (send_email), ASSETS (static).
 // Secrets: ADMIN_PASSWORD_HASH (from scripts/hash-password.mjs). Vars: ADMIN_EMAIL, MAIL_FROM.
 import { EmailMessage } from "cloudflare:email";
+import STATIC from "./static.js";
 
 const SESSION_DAYS = 7;
 const STATUSES = ["pending", "confirmed", "processing", "shipped", "completed", "cancelled"];
@@ -299,7 +300,9 @@ export default {
       }
       if (path.startsWith("/api/admin/")) return await admin(req, env, path);
       if (path.startsWith("/api/")) return bad("Not found", 404);
-      const res = await env.ASSETS.fetch(req);
+      const file = STATIC[path === "/" ? "/index.html" : path] || STATIC[path + ".html"];
+      if (!file) return new Response("Not found", { status: 404 });
+      const res = new Response(file[0], { headers: { "content-type": file[1], "cache-control": file[1].startsWith("image") ? "public, max-age=86400" : "public, max-age=60" } });
       const h = new Headers(res.headers);
       h.set("x-content-type-options", "nosniff"); h.set("referrer-policy", "strict-origin-when-cross-origin"); h.set("x-frame-options", "DENY");
       return new Response(res.body, { status: res.status, headers: h });
