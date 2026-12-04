@@ -46,6 +46,8 @@ editProduct = function (id) {
       <div id="stockBox"></div>
       <div class="g2"><div><label>When sold out</label><select name="keep_when_sold_out"><option value="1" ${p.keep_when_sold_out ? "selected" : ""}>Keep listed (shows “Sold out”)</option><option value="0" ${p.keep_when_sold_out ? "" : "selected"}>Hide from store</option></select></div>
         <div><label>Low-stock label at</label><select name="low_stock">${[0, 1, 2, 3, 5].map((n) => `<option value="${n}" ${+p.low_stock === n ? "selected" : ""}>${n ? `${n} or fewer left` : "Never show"}</option>`).join("")}</select></div></div>
+      <label>Colors / styles <span class="mut" style="text-transform:none;letter-spacing:0">— optional. Shoppers hover a swatch to preview it</span></label>
+      <div id="colBox"></div><button type="button" class="btn ghost sm" id="addCol" style="margin-top:10px">+ Add color</button>
       <label>Collections</label><div class="checks">${D.collections.map((c) => `<label><input type="checkbox" name="col" value="${c.id}" ${p.collections.includes(c.id) ? "checked" : ""}>${esc(c.name)}</label>`).join("") || '<span class="mut" style="font-size:13px">No collections yet — create one in Collections.</span>'}</div>
       <label>Options</label><div class="checks">
         <label><input type="checkbox" name="featured" ${p.featured ? "checked" : ""}>Featured</label>
@@ -66,6 +68,24 @@ editProduct = function (id) {
   };
   $$("#stype button").forEach((b) => (b.onclick = () => { stype = b.dataset.k; $$("#stype button").forEach((x) => x.classList.toggle("on", x === b)); drawStock(); }));
   drawStock(); renderImgs();
+  const colors = (p.colors || []).map((c) => ({ ...c }));
+  const sw = (c) => c.swatch ? `background:url('${esc(c.swatch)}') center/cover` : `background:${c.hex || "#888"}`;
+  const drawCols = () => {
+    $("#colBox").innerHTML = colors.map((c, i) => `<div class="colrow">
+      <span class="swp" style="${sw(c)}"></span>
+      <input data-i="${i}" data-k="name" value="${esc(c.name)}" placeholder="Name, e.g. Bred / Triple Black" maxlength="40">
+      <button type="button" class="pick" data-pk="${i}" title="Pick color" style="background:${c.hex || "#888888"}"></button>
+      <label class="btn ghost sm" title="Upload a pattern photo (shrunk to a small swatch)">Pattern<input type="file" accept="image/*" hidden data-sw="${i}"></label>
+      <label class="btn ghost sm cimg" title="Photo shown when this color is hovered/picked">${c.image ? `<img src="${esc(c.image)}">` : "Photo"}<input type="file" accept="image/*" hidden data-im="${i}"></label>
+      <button type="button" class="btn danger sm" data-rm="${i}">×</button></div>`).join("") || `<p class="mut" style="font-size:12px">No colors — listing is one style.</p>`;
+    $$("#colBox [data-k]").forEach((el) => (el.oninput = () => { colors[el.dataset.i][el.dataset.k] = el.value; if (el.dataset.k === "hex") { colors[el.dataset.i].swatch = ""; el.closest(".colrow").querySelector(".swp").style.cssText = sw(colors[el.dataset.i]); } }));
+    $$("#colBox [data-pk]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openPicker(b, colors[b.dataset.pk].hex, (hx) => { const c = colors[b.dataset.pk]; c.hex = hx; c.swatch = ""; b.style.background = hx; b.closest(".colrow").querySelector(".swp").style.cssText = sw(c); }); }));
+    $$("#colBox [data-rm]").forEach((b) => (b.onclick = () => { colors.splice(+b.dataset.rm, 1); drawCols(); }));
+    $$("#colBox [data-sw]").forEach((el) => (el.onchange = async () => { try { toast("Uploading…"); colors[el.dataset.sw].swatch = await swatchUpload(el.files[0]); drawCols(); } catch (e) { toast(e.message); } }));
+    $$("#colBox [data-im]").forEach((el) => (el.onchange = async () => { try { toast("Uploading…"); const u = await upload(el.files[0], "products"); colors[el.dataset.im].image = u; if (!imgs.includes(u)) { imgs.push(u); renderImgs(); } drawCols(); } catch (e) { toast(e.message); } }));
+  };
+  $("#addCol").onclick = () => { colors.push({ name: "", hex: "#888888", swatch: "", image: "" }); drawCols(); $$("#colBox [data-k=name]").pop()?.focus(); };
+  drawCols();
   $("#pImgUp").onchange = async (e) => {
     const files = [...e.target.files]; e.target.value = "";
     for (const f of files) { try { toast("Uploading…"); imgs.push(await upload(f, "products")); renderImgs(); } catch (err) { toast(err.message); } }
@@ -76,7 +96,7 @@ editProduct = function (id) {
     await run(() => post("/api/admin/products", { id, name: f.get("name"), description: f.get("description"), price: f.get("price"), discount: f.get("discount"),
       quantity: f.get("quantity") ?? 0, category: f.get("category"), size_type: stype, sizes: sz,
       keep_when_sold_out: f.get("keep_when_sold_out") === "1", low_stock: f.get("low_stock"),
-      featured: !!f.get("featured"), new_arrival: !!f.get("new_arrival"), active: !!f.get("active"), collections: f.getAll("col"), images: imgs }), "Listing saved");
+      featured: !!f.get("featured"), new_arrival: !!f.get("new_arrival"), active: !!f.get("active"), collections: f.getAll("col"), images: imgs, colors: colors.filter((c) => c.name.trim()) }), "Listing saved");
     closeDrawer();
   };
 };
@@ -157,3 +177,33 @@ function renderRequests() {
 }
 // stats: new requests on overview
 const _ov2 = crmOverview; crmOverview = function () { _ov2(); $("#ovStats").insertAdjacentHTML("beforeend", `<div><b>${(D.requests || []).filter((r) => r.status === "new").length}</b><span class="mut up">New requests</span></div>`); };
+
+// pattern photo -> 120px square center-crop swatch
+async function swatchUpload(file) {
+  const blob = await new Promise((res, rej) => { const img = new Image(); img.onerror = rej; img.onload = () => { const n = 120, m = Math.min(img.width, img.height), c = document.createElement("canvas"); c.width = c.height = n; c.getContext("2d").drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, n, n); c.toBlob(res, "image/jpeg", 0.85); URL.revokeObjectURL(img.src); }; img.src = URL.createObjectURL(file); });
+  return (await api("/api/admin/upload?folder=swatches", { method: "POST", body: blob, headers: { "content-type": "image/jpeg" } })).url;
+}
+
+// custom color picker (no browser default UI)
+const PALETTE = ["#000000","#1c1c1c","#3a3a3a","#6b6b6b","#a3a3a3","#d9d9d9","#f4f1ea","#ffffff",
+  "#7a1f1f","#b3202a","#e0482b","#f08a24","#f2c230","#e8d9a8","#c8a97e","#8a5a3b",
+  "#4a3728","#2f4a2a","#3f6b3a","#7c9a5c","#9fd3c7","#3b6ea8","#1f3a6b","#14213d",
+  "#5b3a8a","#b48ac7","#e7a6b8","#d94f8a","#6b7d8c","#b8c4cc","#c0c0c0","#d4af37"];
+function closePicker() { const d = document.getElementById("cpk"); if (d) d.parentNode.removeChild(d); }
+function openPicker(anchor, cur, onPick) {
+  closePicker();
+  const d = document.createElement("div"); d.id = "cpk"; d.className = "cpk";
+  d.innerHTML = `<div class="cpgrid">${PALETTE.map((h) => `<button type="button" data-h="${h}" style="background:${h}" class="${h === (cur || "").toLowerCase() ? "on" : ""}" title="${h}"></button>`).join("")}</div>
+    <div class="cphex"><span class="cpprev" style="background:${cur}"></span><input maxlength="7" value="${cur || "#"}" spellcheck="false"><button type="button" class="btn sm">Use</button></div>`;
+  document.body.append(d);
+  const r = anchor.getBoundingClientRect(), w = 248;
+  d.style.top = Math.max(10, Math.min(innerHeight - d.offsetHeight - 10, r.bottom + 6)) + "px"; d.style.left = Math.max(10, Math.min(innerWidth - w - 10, r.left)) + "px";
+  const set = (h) => { onPick(h); closePicker(); };
+  d.querySelectorAll("[data-h]").forEach((b) => (b.onclick = () => set(b.dataset.h)));
+  const inp = d.querySelector("input"), pv = d.querySelector(".cpprev"), ok = (v) => /^#[0-9a-f]{6}$/i.test(v);
+  const norm = () => { let v = inp.value.trim(); return v[0] === "#" ? v : "#" + v; };
+  inp.oninput = () => { if (ok(norm())) pv.style.background = norm(); };
+  const use = () => (ok(norm()) ? set(norm().toLowerCase()) : toast("Use a hex like #1f3a6b"));
+  d.querySelector(".btn").onclick = use; inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); use(); } if (e.key === "Escape") closePicker(); };
+  setTimeout(() => document.addEventListener("click", function off(e) { if (!d.contains(e.target)) { closePicker(); document.removeEventListener("click", off); } }), 0);
+}

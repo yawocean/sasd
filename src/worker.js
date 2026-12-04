@@ -77,7 +77,7 @@ async function catalog(env, admin) {
   im.results.forEach((r) => (imgs[r.product_id] ||= []).push(r.image_url));
   pc.results.forEach((r) => (cols[r.product_id] ||= []).push(r.collection_id));
   sz.results.forEach((r) => ((sizes[r.product_id] ||= {})[r.size] = r.quantity));
-  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {} }));
+  const products = p.results.map((r) => ({ ...r, sale_price: salePrice(r), images: imgs[r.id] || [], collections: cols[r.id] || [], sizes: sizes[r.id] || {}, colors: (() => { try { return JSON.parse(r.colors || "[]"); } catch { return []; } })() }));
   const collections = c.results.map((r) => ({ ...r, count: products.filter((x) => x.active && x.collections.includes(r.id)).length }));
   return { products, collections, testimonials: t.results, popups: pu.results, settings: Object.fromEntries(s.results.map((r) => [r.key, r.value])) };
 }
@@ -105,7 +105,7 @@ async function placeOrder(req, env, ctx) {
   if (!isEmail(email)) return bad("A valid email is required");
   if (!["delivery", "pickup", "meetup", "shipping"].includes(ful)) return bad("Choose delivery, pickup or meetup");
   if (ship.length < 3) return bad(ful === "meetup" ? "Add a meetup spot" : "Address is required");
-  const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), size: i.size ? str(i.size, 10) : null, qty: parseInt(i.qty) })) : [];
+  const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), size: i.size ? str(i.size, 10) : null, color: i.color ? str(i.color, 40) : null, qty: parseInt(i.qty) })) : [];
   if (!items.length || items.some((i) => !(i.qty > 0 && i.qty <= 99))) return bad("Your bag is empty");
   if (!(await rateLimit(env, "order:" + ip, 5, 600))) return bad("Too many orders — try again in a few minutes", 429);
 
@@ -122,6 +122,8 @@ async function placeOrder(req, env, ctx) {
   for (const i of items) {
     const p = map[i.id];
     if (!p || !p.active) return bad("An item in your bag is no longer available", 409);
+    let pc = []; try { pc = JSON.parse(p.colors || "[]"); } catch {}
+    if (pc.length) { if (!i.color || !pc.some((c) => c.name === i.color)) return bad(`Pick a color for ${p.name}`, 409); } else i.color = null;
     const label = p.name + (i.size ? ` (${i.size})` : "");
     if (p.size_type && p.size_type !== "none") {
       if (!i.size || !(p.id + "|" + i.size in sizeQty)) return bad(`Pick a size for ${p.name}`, 409);
@@ -148,8 +150,8 @@ async function placeOrder(req, env, ctx) {
   ];
   for (const i of items) {
     const p = map[i.id];
-    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size) VALUES(?,?,?,?,?,?,?,?,?)")
-      .bind(uid(), orderId, p.id, p.name, img[p.id] || null, i.price, i.qty, i.price * i.qty, i.size));
+    stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size,color) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .bind(uid(), orderId, p.id, p.name, img[p.id] || null, i.price, i.qty, i.price * i.qty, i.size, i.color));
     stmts.push(env.DB.prepare("UPDATE products SET quantity=quantity-?, updated_at=datetime('now') WHERE id=?").bind(i.qty, p.id));
     if (i.size) stmts.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity-? WHERE product_id=? AND size=?").bind(i.qty, p.id, i.size));
   }
@@ -162,14 +164,14 @@ async function placeOrder(req, env, ctx) {
     return bad("Some items just sold out — please review your bag", 409);
   }
   const origin = new URL(req.url).origin;
-  const lines = items.map((i) => { const p = map[i.id], u = img[p.id] ? origin + img[p.id] : ""; return `<tr><td>${u ? `<img src="${u}" width="64">` : ""}</td><td>${esc(p.name)}${i.size ? ` — size ${esc(i.size)}` : ""}${u ? `<br><a href="${u}">image</a>` : ""}</td><td>$${i.price.toFixed(2)}</td><td>×${i.qty}</td><td>$${(i.price * i.qty).toFixed(2)}</td></tr>`; }).join("");
+  const lines = items.map((i) => { const p = map[i.id], u = img[p.id] ? origin + img[p.id] : ""; return `<tr><td>${u ? `<img src="${u}" width="64">` : ""}</td><td>${esc(p.name)}${i.color ? ` — ${esc(i.color)}` : ""}${i.size ? ` — size ${esc(i.size)}` : ""}${u ? `<br><a href="${u}">image</a>` : ""}</td><td>$${i.price.toFixed(2)}</td><td>×${i.qty}</td><td>$${(i.price * i.qty).toFixed(2)}</td></tr>`; }).join("");
   ctx.waitUntil(sendMail(env, `New order ${code} — $${total.toFixed(2)}`,
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
      <p>${esc(name)} · ${esc(email)}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
      <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
      <p>Subtotal $${subtotal.toFixed(2)}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>Shipping $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
   return json({ code, subtotal, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
-    items: items.map((i) => ({ name: map[i.id].name, size: i.size, qty: i.qty, price: i.price, image: img[i.id] || null })) });
+    items: items.map((i) => ({ name: map[i.id].name, size: i.size, color: i.color, qty: i.qty, price: i.price, image: img[i.id] || null })) });
 }
 
 async function admin(req, env, path) {
@@ -238,11 +240,13 @@ async function admin(req, env, path) {
       const SIZES = { shoes: ["8", "8.5", "9", "9.5", "10", "10.5", "11"], apparel: ["S", "M", "L"], none: [] }[stype];
       const sizeRows = SIZES.map((z) => [z, Math.max(0, parseInt(body.sizes?.[z]) || 0)]);
       const q2 = stype === "none" ? qty : sizeRows.reduce((a, [, n]) => a + n, 0);
+      const med = (u) => { u = str(u, 500); return u.startsWith("/media/") ? u : ""; };
+      const colors = JSON.stringify((Array.isArray(body.colors) ? body.colors : []).slice(0, 24).map((c) => ({ name: str(c?.name, 40), hex: /^#[0-9a-f]{6}$/i.test(c?.hex) ? c.hex : "#888888", swatch: med(c?.swatch), image: med(c?.image) })).filter((c) => c.name));
       const vals = [name, str(body.description, 5000), price, q2, str(body.category, 80), body.featured ? 1 : 0, body.new_arrival ? 1 : 0, body.active === false ? 0 : 1,
-        Math.min(100, Math.max(0, Number(body.discount) || 0)), stype, body.keep_when_sold_out === false ? 0 : 1, Math.max(0, parseInt(body.low_stock ?? 2) || 0)];
+        Math.min(100, Math.max(0, Number(body.discount) || 0)), stype, body.keep_when_sold_out === false ? 0 : 1, Math.max(0, parseInt(body.low_stock ?? 2) || 0), colors];
       const st = [exists
-        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,discount=?,size_type=?,keep_when_sold_out=?,low_stock=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
-        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,discount,size_type,keep_when_sold_out,low_stock,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
+        ? env.DB.prepare("UPDATE products SET name=?,description=?,price=?,quantity=?,category=?,featured=?,new_arrival=?,active=?,discount=?,size_type=?,keep_when_sold_out=?,low_stock=?,colors=?,updated_at=datetime('now') WHERE id=?").bind(...vals, pid)
+        : env.DB.prepare("INSERT INTO products(name,description,price,quantity,category,featured,new_arrival,active,discount,size_type,keep_when_sold_out,low_stock,colors,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...vals, pid),
         env.DB.prepare("DELETE FROM product_sizes WHERE product_id=?").bind(pid),
         ...sizeRows.map(([z, n]) => env.DB.prepare("INSERT INTO product_sizes VALUES(?,?,?)").bind(pid, z, n)),
         env.DB.prepare("DELETE FROM product_images WHERE product_id=?").bind(pid),
@@ -412,7 +416,7 @@ export default {
         if (!isEmail(e) || !codes.length) return json({ orders: [] });
         const os = await env.DB.prepare(`SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,shipping_cost,total,status,payment_status,created_at FROM orders WHERE customer_email=? AND confirmation_code IN (${codes.map(() => "?").join(",")}) ORDER BY created_at DESC`).bind(e, ...codes).all();
         if (!os.results.length) return json({ orders: [] });
-        const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
+        const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size,color FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
         return json({ orders: os.results.map(({ id, ...o }) => ({ ...o, items: its.results.filter((i) => i.order_id === id).map(({ order_id, ...i }) => i) })) });
       }
       if (path === "/api/discount" && req.method === "POST") {

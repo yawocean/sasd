@@ -7,7 +7,10 @@ const SIZESETS = { shoes: ["8", "8.5", "9", "9.5", "10", "10.5", "11"], apparel:
 const P = (id) => C.products.find((p) => p.id === id);
 const sized = (p) => p && p.size_type && p.size_type !== "none";
 const price = (p) => p.sale_price ?? p.price;
-const lkey = (l) => l.id + "|" + (l.size || "");
+const lkey = (l) => l.id + "|" + (l.size || "") + "|" + (l.color || "");
+const hasCol = (p) => p && p.colors && p.colors.length > 0;
+const swStyle = (c) => (c.swatch ? `background:url('${esc(c.swatch)}') center/cover` : `background:${c.hex}`);
+const vlabel = (p, l) => [l.color, l.size ? fullSize(p, l.size) : ""].filter(Boolean).join(" · ");
 const avail = (p, size) => (sized(p) ? p.sizes[size] || 0 : p.quantity);
 const WORD = { S: "Small", M: "Medium", L: "Large" };
 const sizeLabel = (p, z, sex = "m") => (p.size_type === "shoes" ? (sex === "w" ? `W ${+z + 1.5}` : `M ${z}`) : WORD[z] || z);
@@ -22,7 +25,7 @@ async function loadCatalog() {
   try { C = await (await fetch("/api/catalog")).json(); }
   catch { toast("Couldn't load the store — refresh to try again"); }
   loaded = true;
-  bag = bag.filter((l) => P(l.id) && (!sized(P(l.id)) || l.size)).map((l) => ({ ...l, qty: Math.min(l.qty, avail(P(l.id), l.size)) })).filter((l) => l.qty > 0);
+  bag = bag.filter((l) => P(l.id) && (!sized(P(l.id)) || l.size) && (!hasCol(P(l.id)) || P(l.id).colors.some((c) => c.name === l.color))).map((l) => ({ ...l, qty: Math.min(l.qty, avail(P(l.id), l.size)) })).filter((l) => l.qty > 0);
   saveBag();
   if (C.settings.instagram) $("#igLink").href = "https://instagram.com/" + encodeURIComponent(IG());
   route(); schedulePopup(); scheduleNudge();
@@ -85,6 +88,7 @@ function card(p) {
   return `<a class="card reveal ${out ? "out" : ""}" href="#/product/${p.id}">
     <div class="im">${p.images.length ? `<img loading="lazy" src="${esc(pimg(p))}" alt="${esc(p.name)}">${p.images[1] ? `<img loading="lazy" class="alt" src="${esc(p.images[1])}" alt="">` : ""}` : ""}
       <div class="tags">${out ? '<span class="badge">Sold out</span>' : p.discount > 0 ? `<span class="badge">−${p.discount}%</span>` : p.new_arrival ? '<span class="badge">New</span>' : ""}</div></div>
+    ${hasCol(p) ? `<div class="dots">${p.colors.slice(0, 6).map((c) => `<i style="${swStyle(c)}" title="${esc(c.name)}" ${c.image ? `data-img="${esc(c.image)}"` : ""}></i>`).join("")}${p.colors.length > 6 ? `<span>+${p.colors.length - 6}</span>` : ""}</div>` : ""}
     <div class="cname">${esc(p.name)}</div>
     <div class="clabel">${p.discount > 0 ? "Sale price" : "Price"}</div>
     <div class="cprice">${priceHTML(p)}</div>
@@ -206,7 +210,7 @@ function viewList(title, items, col) {
 // StockX-style product page
 let sel = { size: null, sex: "m" };
 function viewProduct(p) {
-  sel = { size: null, sex: LS.get("sex", "m") };
+  sel = { size: null, sex: LS.get("sex", "m"), color: hasCol(p) && p.colors.length === 1 ? p.colors[0].name : null }; window.sel = sel;
   const out = p.quantity < 1, cols = C.collections.filter((c) => p.collections.includes(c.id));
   $("#view").innerHTML = `<div class="page wrap"><a class="back" href="#/shop" onclick="if(history.length>1){history.back();return false}">← Back</a>
     <div class="pd">
@@ -227,16 +231,28 @@ function viewProduct(p) {
   $$(".thumbs img").forEach((t) => (t.onclick = () => { $("#gm").innerHTML = `<img src="${t.src}" alt="">`; $$(".thumbs img").forEach((x) => x.classList.toggle("on", x === t)); }));
   drawBuy(p, out);
 }
+function showImg(u) { const g = $("#gm"); if (g && u && !g.querySelector(`img[src="${CSS.escape(u)}"]`)) g.innerHTML = `<img src="${esc(u)}" alt="">`; }
 function drawBuy(p, out) {
+  const needC = hasCol(p) && !sel.color, cur = hasCol(p) ? p.colors.find((c) => c.name === sel.color) : null;
+  const colorBox = hasCol(p) ? `<div class="szhead"><span class="up mut">Color · <span style="color:#fff">${esc(sel.color || "Select")}</span></span></div>
+    <div class="colgrid">${p.colors.map((c, k) => `<button class="colsw ${sel.color === c.name ? "on" : ""}" data-k="${k}" title="${esc(c.name)}"><i style="${swStyle(c)}"></i><span>${esc(c.name)}</span></button>`).join("")}</div>` : "";
   const z = sel.size, left = sized(p) ? (z ? avail(p, z) : 0) : p.quantity;
   const grid = sized(p) ? `
     <div class="szhead"><span class="up mut">Select size</span>${p.size_type === "shoes" ? `<div class="seg sm">${[["m", "Men"], ["w", "Women"]].map(([k, l]) => `<button class="${sel.sex === k ? "on" : ""}" onclick="sel.sex='${k}';LS.set('sex','${k}');drawBuy(P('${p.id}'),${out})">${l}</button>`).join("")}</div>` : ""}</div>
     <div class="szgrid ${p.size_type}">${SIZESETS[p.size_type].map((s) => { const n = p.sizes[s] || 0; return `<button class="sztile ${z === s ? "on" : ""}" ${n ? "" : "disabled"} onclick="sel.size='${s}';drawBuy(P('${p.id}'),${out})"><b>${sizeLabel(p, s, sel.sex)}</b><span>${n ? money(price(p)) : "Sold out"}</span></button>`; }).join("")}</div>` : "";
   const status = out ? `<span style="color:var(--err)">Sold out</span>` : sized(p) ? (z ? (left <= (p.low_stock || 0) ? `Only ${left} left in ${fullSize(p, z)}` : `In stock · ${fullSize(p, z)}`) : "Pick a size to see availability") : stockNote(p);
   $("#buybox").innerHTML = `<div class="pricebox"><div class="up mut">${p.discount > 0 ? "Sale price" : "Price"}</div><div class="price">${priceHTML(p, true)}</div><div class="st up" style="margin-top:6px">${status}</div></div>
+    ${colorBox}
     ${out ? `<button class="btn" disabled style="width:100%;margin-top:18px">Sold out</button><a class="btn ghost" style="width:100%;margin-top:10px" href="#/request">Request this item</a>` : `${grid}
     ${!sized(p) || z ? `<label>Quantity</label><div class="qty"><button onclick="pq(-1)" aria-label="Less">−</button><input id="pq" type="number" min="1" max="${left}" value="1"><button onclick="pq(1)" aria-label="More">+</button></div>` : ""}
-    <div class="acts"><button class="btn" ${sized(p) && !z ? "disabled" : ""} onclick="buyNow('${p.id}', +($('#pq')?.value||1), sel.size)">Buy now${sized(p) && !z ? "" : " · " + money(price(p))}</button><button class="btn ghost" ${sized(p) && !z ? "disabled" : ""} onclick="addToBag('${p.id}', +($('#pq')?.value||1), sel.size)">Add to bag</button></div>`}`;
+    <div class="acts"><button class="btn" ${(sized(p) && !z) || needC ? "disabled" : ""} onclick="buyNow('${p.id}', +($('#pq')?.value||1), sel.size, sel.color)">Buy now${(sized(p) && !z) || needC ? "" : " · " + money(price(p))}</button><button class="btn ghost" ${(sized(p) && !z) || needC ? "disabled" : ""} onclick="addToBag('${p.id}', +($('#pq')?.value||1), sel.size, sel.color)">Add to bag</button></div>${needC ? '<p class="mut" style="font-size:12px;margin-top:10px">Pick a color' + (sized(p) && !z ? " and size" : "") + " to continue.</p>" : ""}`}`;
+  $$("#buybox .colsw").forEach((b) => {
+    const c = p.colors[+b.dataset.k];
+    b.onmouseenter = () => c.image && showImg(c.image);
+    b.onmouseleave = () => showImg((cur && cur.image) || pimg(p));
+    b.onclick = () => { sel.color = c.name; if (c.image) showImg(c.image); drawBuy(p, out); };
+  });
+  if (cur && cur.image) showImg(cur.image);
   window.pq = (d) => { const i = $("#pq"); i.value = Math.max(1, Math.min(left, (+i.value || 1) + d)); };
 }
 window.drawBuy = drawBuy; window.sel = sel; window.P = P; window.LS = LS;
@@ -267,7 +283,7 @@ function orderCard(o) {
   return `<div class="ocard2"><div class="row" style="justify-content:space-between"><div><b style="letter-spacing:.08em">${esc(o.confirmation_code)}</b> <span class="mut" style="font-size:12px">· ${new Date(o.created_at.replace(" ", "T") + "Z").toLocaleDateString()}</span></div>
     <div><span class="badge ${o.payment_status === "paid" ? "w" : ""}">${o.payment_status}</span> <span class="badge">${cancelled ? "Cancelled" : STEPL[i] || o.status}</span></div></div>
     ${cancelled ? "" : `<div class="steps">${STEPL.map((l, k) => `<div class="${k <= i ? "on" : ""}"><i></i><span>${o.fulfillment !== "delivery" && o.fulfillment !== "shipping" && k === 3 ? "Ready" : l}</span></div>`).join("")}</div>`}
-    ${o.items.map((it) => `<div class="li" style="grid-template-columns:56px 1fr auto;padding:10px 0"><img src="${esc(it.image_url || "")}" style="width:56px;height:68px" alt=""><div><div class="nm">${esc(it.product_name)}</div><div class="mut" style="font-size:12px">${it.size ? "Size " + esc(it.size) + " · " : ""}${money(it.unit_price)} × ${it.quantity}</div></div><div style="font-size:13px">${money(it.unit_price * it.quantity)}</div></div>`).join("")}
+    ${o.items.map((it) => `<div class="li" style="grid-template-columns:56px 1fr auto;padding:10px 0"><img src="${esc(it.image_url || "")}" style="width:56px;height:68px" alt=""><div><div class="nm">${esc(it.product_name)}</div><div class="mut" style="font-size:12px">${it.color ? esc(it.color) + " · " : ""}${it.size ? "Size " + esc(it.size) + " · " : ""}${money(it.unit_price)} × ${it.quantity}</div></div><div style="font-size:13px">${money(it.unit_price * it.quantity)}</div></div>`).join("")}
     <div class="sum" style="margin-top:10px">${o.discount ? `<div><span>Discount</span><span>−${money(o.discount)}</span></div>` : ""}<div><span>${fulName(o.fulfillment)}</span><span>${o.shipping_cost ? money(o.shipping_cost) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(o.total)}</span></div></div></div>`;
 }
 const fulName = (f) => ({ delivery: "Delivery", shipping: "Delivery", pickup: "Pickup", meetup: "Meetup" }[f] || f);
@@ -294,12 +310,13 @@ function stopMarquee() { if (mq) cancelAnimationFrame(mq); mq = null; }
 
 // ---------- bag ----------
 function updCount() { $("#bagCount").textContent = bag.reduce((a, l) => a + l.qty, 0); }
-window.addToBag = (id, qty = 1, size = null) => {
+window.addToBag = (id, qty = 1, size = null, color = null) => {
   const p = P(id); qty = Math.max(1, qty | 0);
   if (sized(p) && !size) return toast("Pick a size first");
-  const max = avail(p, size), l = bag.find((x) => lkey(x) === id + "|" + (size || "")), have = l ? l.qty : 0;
+  if (hasCol(p) && !color) return toast("Pick a color first");
+  const max = avail(p, size), k0 = lkey({ id, size, color }), l = bag.find((x) => lkey(x) === k0), have = l ? l.qty : 0;
   if (have + qty > max) { toast(have >= max ? "You already have all available stock in your bag" : `Only ${max} available`); qty = max - have; if (qty < 1) return; }
-  l ? (l.qty += qty) : bag.push({ id, size: size || null, qty });
+  l ? (l.qty += qty) : bag.push({ id, size: size || null, color: color || null, qty });
   saveBag(); const b = $(".bagbtn"); b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump");
   openBag();
 };
@@ -308,7 +325,7 @@ window.rmLine = (k) => { bag = bag.filter((x) => lkey(x) !== k); saveBag(); open
 const fee = (ful) => (ful === "delivery" ? Number(C.settings.shipping_cost ?? 10) : 0);
 const sub = (lines) => lines.reduce((a, l) => a + price(P(l.id)) * l.qty, 0);
 const lineHTML = (l, editable) => { const p = P(l.id), k = lkey(l); return `<div class="li"><a href="#/product/${p.id}"><img src="${esc(pimg(p))}" alt=""></a>
-  <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${l.size ? fullSize(p, l.size) + " · " : ""}${money(price(p))}</div>
+  <div><div class="nm">${esc(p.name)}</div><div class="mut" style="font-size:12px;margin-top:3px">${vlabel(p, l) ? esc(vlabel(p, l)) + " · " : ""}${money(price(p))}</div>
   ${editable ? `<div class="qty" style="margin-top:10px"><button onclick="setQty('${k}',-1)">−</button><input value="${l.qty}" readonly><button onclick="setQty('${k}',1)">+</button></div><button class="rm" onclick="rmLine('${k}')">Remove</button>` : `<div class="mut" style="font-size:12px">Qty ${l.qty}</div>`}</div>
   <div style="font-size:13px">${money(price(p) * l.qty)}</div></div>`; };
 window.openBag = () => {
@@ -327,7 +344,7 @@ addEventListener("keydown", (e) => e.key === "Escape" && closeAll());
 
 // ---------- checkout ----------
 let co = null;
-window.buyNow = (id, qty, size) => { const p = P(id); if (sized(p) && !size) return toast("Pick a size first"); qty = Math.max(1, Math.min(avail(p, size), qty | 0)); startCheckout([{ id, size: size || null, qty }], true); };
+window.buyNow = (id, qty, size, color) => { const p = P(id); if (sized(p) && !size) return toast("Pick a size first"); if (hasCol(p) && !color) return toast("Pick a color first"); qty = Math.max(1, Math.min(avail(p, size), qty | 0)); startCheckout([{ id, size: size || null, color: color || null, qty }], true); };
 window.checkout = () => startCheckout(bag.map((l) => ({ ...l })), false);
 function startCheckout(lines, direct) {
   if (!lines.length) return;
@@ -414,7 +431,7 @@ async function place() {
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
         <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/orders" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
-        <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(pimg(x.p))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${x.size ? fullSize(x.p, x.size) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
+        <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(pimg(x.p))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
         <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : "Address", where]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
         <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/orders'">My orders</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
@@ -465,3 +482,14 @@ function scheduleNudge() {
 }
 
 updCount(); route(); loadCatalog();
+
+// card swatch hover -> preview that color's photo
+document.addEventListener("mouseover", (e) => {
+  const d = e.target.closest?.(".dots i[data-img]"); if (!d) return;
+  const im = d.closest(".card").querySelector(".im img"); if (!im) return;
+  im.dataset.orig ||= im.getAttribute("src"); im.src = d.dataset.img; d.closest(".card").classList.add("swv");
+});
+document.addEventListener("mouseout", (e) => {
+  const d = e.target.closest?.(".dots i[data-img]"); if (!d) return;
+  const c = d.closest(".card"), im = c.querySelector(".im img"); if (im?.dataset.orig) im.src = im.dataset.orig; c.classList.remove("swv");
+});

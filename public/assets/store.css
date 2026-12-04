@@ -242,3 +242,16 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .li{min-width:0}.li .nm{overflow-wrap:anywhere}
 .pinfo .row{display:flex;flex-wrap:wrap;gap:8px}
 .szgrid.apparel .sztile{min-height:74px}.szgrid.apparel .sztile b{font-size:15px;letter-spacing:.04em;text-transform:uppercase}
+
+/* color swatches */
+.dots{display:flex;gap:6px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.dots i{width:14px;height:14px;border-radius:50%;border:1px solid #444;box-shadow:inset 0 0 0 1.5px #000;transition:transform .15s,border-color .15s}
+.dots i:hover{transform:scale(1.3);border-color:#fff}
+.dots span{font-size:11px;color:var(--mut)}
+.card.swv .im .alt{opacity:0!important}
+.colgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+.colsw{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;background:#0a0a0a;border:1px solid #2a2a2a;color:#fff;font:inherit;cursor:pointer;min-width:0;transition:border-color .15s}
+.colsw i{width:30px;height:30px;border-radius:50%;border:1px solid #444;box-shadow:inset 0 0 0 2px #0a0a0a}
+.colsw span{font-size:11px;letter-spacing:.04em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.colsw:hover{border-color:#777}
+.colsw.on{border-color:#fff}.colsw.on i{border-color:#fff}

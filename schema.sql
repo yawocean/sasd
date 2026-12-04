@@ -57,3 +57,6 @@ CREATE TABLE IF NOT EXISTS product_sizes(product_id TEXT NOT NULL REFERENCES pro
 CREATE TABLE IF NOT EXISTS discount_codes(code TEXT PRIMARY KEY, type TEXT NOT NULL DEFAULT 'percent', value REAL NOT NULL, min_subtotal REAL DEFAULT 0, max_uses INTEGER, uses INTEGER DEFAULT 0, expires TEXT, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS popups(id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT DEFAULT '', image TEXT, cta_text TEXT, cta_link TEXT, code TEXT, delay INTEGER DEFAULT 4, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS custom_requests(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, body TEXT NOT NULL, status TEXT DEFAULT 'new', created_at TEXT DEFAULT (datetime('now')));
+
+ALTER TABLE products ADD COLUMN colors TEXT DEFAULT '[]';
+ALTER TABLE order_items ADD COLUMN color TEXT;
