@@ -61,8 +61,9 @@ window.openOrder = (id, refresh) => {
   window._openOrder = id;
   const cust = D.orders.filter((x) => x.customer_email === o.customer_email);
   openDrawer(`<div class="head"><div><div class="up mut">${when(o.created_at)} · ${ago(o.created_at)} ago</div><h2 style="margin-top:6px">${o.confirmation_code}</h2></div><button class="btn ghost sm" onclick="window._openOrder=null;closeDrawer()">Close</button></div>
-    <label>Stage</label><div class="seg" style="flex-wrap:wrap">${STAGES.map(([k, l]) => `<button class="${o.status === k ? "on" : ""}" onclick="moveOrder('${o.id}','${k}')" ${o.status === "cancelled" ? "disabled" : ""}>${l}</button>`).join("")}</div>
+    <label>Stage</label><div class="seg" style="flex-wrap:wrap">${STAGES.map(([k, l]) => `<button class="${o.status === k ? "on" : ""}" onclick="moveOrder('${o.id}','${k}')">${l}</button>`).join("")}</div>
     <label>Payment</label><div class="seg">${["unpaid", "paid", "refunded"].map((p) => `<button class="${o.payment_status === p ? "on" : ""}" onclick="run(()=>post('/api/admin/orders/${o.id}/payment',{payment_status:'${p}'}),'Marked ${p}')">${p}</button>`).join("")}</div>
+    <div class="stockhint ${o.stock_taken ? "on" : ""}">${o.stock_taken ? "✓ Stock taken out of inventory" : "Stock not taken yet — it comes out when this order is <b>Paid</b> and at least <b>Confirmed</b>"}</div>
     <div class="g2" style="margin-top:24px">
       <div><div class="up mut">Customer</div><p style="margin-top:6px"><a href="#" onclick="openCustomer('${esc(o.customer_email)}');return false" style="border-bottom:1px solid #555">${esc(o.customer_name)}</a><br><a class="mut" href="mailto:${esc(o.customer_email)}?subject=Your order ${o.confirmation_code}">${esc(o.customer_email)}</a><br><span class="mut">${cust.length} order${cust.length > 1 ? "s" : ""} total</span></p></div>
       <div><div class="up mut">${o.fulfillment}</div><p style="margin-top:6px;white-space:pre-wrap">${esc(o.shipping_information || "Pickup — arrange time")}</p>${o.notes ? `<p class="mut" style="margin-top:6px">“${esc(o.notes)}”</p>` : ""}</div></div>

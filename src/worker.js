@@ -119,14 +119,14 @@ async function deliveryQuote(env, address) {
     let from = /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(cfg.ll) ? cfg.ll.split(",").map(Number) : await geocode(cfg.pickup);
     if (!from) from = await geocode("Monroe Street, Passaic, NJ");
     const to = await geocode(address);
-    if (!from || !to) return { error: "Couldn't find that address — check it, or choose shipping or a meetup" };
+    if (!from || !to) return { error: "Couldn't find that address — check it, or choose shipping or pickup" };
     const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${to[1]},${to[0]}?overview=false`);
     const j = r.ok ? await r.json() : null; const sec = j?.routes?.[0]?.duration;
-    if (!(sec >= 0)) return { error: "Couldn't work out a route — choose shipping or a meetup" };
+    if (!(sec >= 0)) return { error: "Couldn't work out a route — choose shipping or pickup" };
     const minutes = Math.max(1, Math.ceil(sec / 60)), tier = cfg.tiers.find(([m]) => minutes <= m);
-    if (!tier) return { error: `That's about ${minutes} min away — too far for local delivery (max ${cfg.tiers.at(-1)[0]} min). Choose shipping or a meetup.`, minutes };
+    if (!tier) return { error: `That's about ${minutes} min away — too far for local delivery (max ${cfg.tiers.at(-1)[0]} min). Choose shipping or pickup.`, minutes };
     return { minutes, fee: tier[1], from };
-  } catch (e) { return { error: "Delivery pricing is unavailable right now — choose shipping or a meetup" }; }
+  } catch (e) { return { error: "Delivery pricing is unavailable right now — choose shipping or pickup" }; }
 }
 
 // ---------- customer accounts (separate from admin sessions) ----------
@@ -215,9 +215,10 @@ async function placeOrder(req, env, ctx) {
   const ful = str(b.customer?.fulfillment, 20); let ship = str(b.customer?.shipping, 600); const notes = str(b.customer?.notes, 1000);
   const dup = key && await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
   if (dup) return json({ code: dup.confirmation_code, duplicate: true });
+  if (!(await currentAccount(req, env))) return bad("Sign in or create an account to place your order", 401);
   if (!key || !name) return bad("Name is required");
   if (!isEmail(email)) return bad("A valid email is required");
-  if (!["delivery", "pickup", "meetup", "shipping"].includes(ful)) return bad("Choose delivery, pickup or meetup");
+  if (!["delivery", "pickup", "shipping"].includes(ful)) return bad("Choose shipping, local delivery or pickup");
   if (ful === "pickup") ship = "Pickup at " + (await deliverySettings(env)).pickup + (ship ? " — customer address: " + ship : "");
   if (ship.length < 3) return bad(ful === "meetup" ? "Add a meetup spot" : "Address is required");
   const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), size: i.size ? str(i.size, 10) : null, color: i.color ? str(i.color, 40) : null, qty: parseInt(i.qty) })) : [];
@@ -277,8 +278,7 @@ async function placeOrder(req, env, ctx) {
     const p = map[i.id];
     stmts.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,image_url,unit_price,quantity,item_subtotal,size,color) VALUES(?,?,?,?,?,?,?,?,?,?)")
       .bind(uid(), orderId, p.id, p.name, (() => { try { return JSON.parse(p.colors || "[]").find((c) => c.name === i.color)?.image || img[p.id] || null; } catch { return img[p.id] || null; } })(), i.price, i.qty, i.price * i.qty, i.size, i.color));
-    stmts.push(env.DB.prepare("UPDATE products SET quantity=quantity-?, updated_at=datetime('now') WHERE id=?").bind(i.qty, p.id));
-    if (i.vkey) stmts.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity-? WHERE product_id=? AND size=?").bind(i.qty, p.id, i.vkey));
+    // stock is NOT taken here — only when the admin marks the order paid + confirmed (see orderState)
   }
   if (dc.code) stmts.push(env.DB.prepare("UPDATE discount_codes SET uses=uses+1 WHERE code=?").bind(dc.code));
   stmts.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES('order placed',?)").bind(code));
@@ -297,6 +297,28 @@ async function placeOrder(req, env, ctx) {
      <p>Subtotal $${subtotal.toFixed(2)}${deal ? `<br>Deal: ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "Shipping (USPS)" : "Fee"} $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
   return json({ code, subtotal, deal: deal ? deal.name : null, deal_discount: dealAmt, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
     items: items.map((i) => ({ name: map[i.id].name, size: i.size, color: i.color, qty: i.qty, price: i.price, image: img[i.id] || null })) });
+}
+
+// Stock comes off only while an order is paid AND confirmed (or further along); it goes back if that stops being true.
+const TAKE_STATES = ["confirmed", "processing", "shipped", "completed"];
+const VKEY = "(CASE WHEN color IS NOT NULL THEN color||'||'||COALESCE(size,'') ELSE size END)";
+function stockStmts(env, id, sign) {
+  return [
+    env.DB.prepare(`UPDATE products SET quantity=quantity${sign}(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=products.id), updated_at=datetime('now') WHERE id IN (SELECT product_id FROM order_items WHERE order_id=?)`).bind(id, id),
+    env.DB.prepare(`UPDATE product_sizes SET quantity=quantity${sign}(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND ${VKEY}=product_sizes.size) WHERE EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND ${VKEY}=product_sizes.size)`).bind(id, id),
+  ];
+}
+async function orderState(env, id, patch) {
+  const o = await env.DB.prepare("SELECT status,payment_status,stock_taken,confirmation_code FROM orders WHERE id=?").bind(id).first();
+  if (!o) return bad("Not found", 404);
+  const n = { ...o, ...patch }, want = n.payment_status === "paid" && TAKE_STATES.includes(n.status) ? 1 : 0;
+  const st = [env.DB.prepare("UPDATE orders SET status=?, payment_status=?, stock_taken=? WHERE id=?").bind(n.status, n.payment_status, want, id)];
+  if (want && !o.stock_taken) st.push(...stockStmts(env, id, "-"));
+  if (!want && o.stock_taken) st.push(...stockStmts(env, id, "+"));
+  st.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind(patch.status ? "order → " + patch.status : "payment → " + patch.payment_status, o.confirmation_code + (want && !o.stock_taken ? " (stock taken)" : !want && o.stock_taken ? " (stock returned)" : "")));
+  try { await env.DB.batch(st); } // one transaction: CHECK(quantity>=0) rolls everything back if stock ran out
+  catch (e) { if (String(e).includes("CHECK")) return bad("Not enough stock left to confirm this order — another order already took it. Restock or cancel.", 409); throw e; }
+  return json({ ok: true, stock_taken: want });
 }
 
 async function admin(req, env, path) {
@@ -443,25 +465,13 @@ async function admin(req, env, path) {
     if (id && m === "DELETE") { await env.DB.prepare(`DELETE FROM ${t} WHERE id=?`).bind(id).run(); await log(env, t.slice(0, -1) + " deleted"); return json({ ok: true }); }
   }
   if (seg[0] === "orders" && seg[1] && seg[2] === "status" && m === "POST") {
-    const s = str(body.status, 20); if (!STATUSES.includes(s)) return bad("Bad status");
-    const o = await env.DB.prepare("SELECT status, confirmation_code FROM orders WHERE id=?").bind(seg[1]).first();
-    if (!o) return bad("Not found", 404);
-    if (o.status === "cancelled" && s !== "cancelled") return bad("Cancelled orders can't be reopened — stock was already returned");
-    const st = [env.DB.prepare("UPDATE orders SET status=? WHERE id=?").bind(s, seg[1])];
-    if (s === "cancelled" && o.status !== "cancelled") // give stock back exactly once
-      st.push(env.DB.prepare("UPDATE products SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=products.id) WHERE id IN (SELECT product_id FROM order_items WHERE order_id=?)").bind(seg[1], seg[1]));
-    if (s === "cancelled" && o.status !== "cancelled")
-      st.push(env.DB.prepare("UPDATE product_sizes SET quantity=quantity+(SELECT SUM(quantity) FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND (CASE WHEN color IS NOT NULL THEN color||'||'||COALESCE(size,'') ELSE size END)=product_sizes.size) WHERE EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND product_id=product_sizes.product_id AND (CASE WHEN color IS NOT NULL THEN color||'||'||COALESCE(size,'') ELSE size END)=product_sizes.size)").bind(seg[1], seg[1]));
-    st.push(env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("order → " + s, o.confirmation_code));
-    await env.DB.batch(st);
-    return json({ ok: true });
+    const st = str(body.status, 20); if (!STATUSES.includes(st)) return bad("Bad status");
+    return orderState(env, seg[1], { status: st });
   }
   // ---------- CRM ----------
   if (seg[0] === "orders" && seg[1] && seg[2] === "payment" && m === "POST") {
     const ps = ["unpaid", "paid", "refunded"].includes(body.payment_status) ? body.payment_status : "unpaid";
-    const o = await env.DB.prepare("SELECT confirmation_code FROM orders WHERE id=?").bind(seg[1]).first(); if (!o) return bad("Not found", 404);
-    await env.DB.batch([env.DB.prepare("UPDATE orders SET payment_status=? WHERE id=?").bind(ps, seg[1]), env.DB.prepare("INSERT INTO activity_log(action,detail) VALUES(?,?)").bind("payment → " + ps, o.confirmation_code)]);
-    return json({ ok: true });
+    return orderState(env, seg[1], { payment_status: ps });
   }
   if (seg[0] === "orders" && seg[1] && seg[2] === "notes" && m === "POST") {
     const t = str(body.body, 4000); if (!t) return bad("Empty note");

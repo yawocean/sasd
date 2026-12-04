@@ -68,3 +68,5 @@ ALTER TABLE orders ADD COLUMN promo_discount REAL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, pw_hash TEXT NOT NULL, address TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS acct_sessions (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
 ALTER TABLE orders ADD COLUMN account_id TEXT;
+
+ALTER TABLE orders ADD COLUMN stock_taken INTEGER DEFAULT 0;

@@ -116,7 +116,7 @@ function viewHome() {
     <div class="wrap">
       <div class="up mut reveal" style="margin-bottom:18px">Est. North Jersey — Authenticated resale</div>
       <h1 class="reveal">North Jersey<br><b>Resells</b></h1>
-      <p class="reveal">Sneakers, streetwear and accessories. Every piece hand-checked — delivered, picked up, or handed off at a meetup.</p>
+      <p class="reveal">Sneakers, streetwear and accessories. Every piece hand-checked — shipped, delivered, or picked up in Passaic.</p>
       <div class="row reveal"><a class="btn" href="#/shop">Shop all products</a><a class="btn ghost" href="#/request">Request an item</a></div>
     </div>
     <div class="scrollcue">SCROLL<i></i></div>
@@ -125,7 +125,7 @@ function viewHome() {
     <div><b>Authenticated</b><span>Every item inspected</span></div>
     <div><b>Shipping ${money(s.shipping_cost ?? 10)}</b><span>USPS, anywhere in the US</span></div><div><b>Local delivery</b><span>From $${tiers()[0][1]} · we drive it</span></div>
     <div><b>Free pickup</b><span>Passaic, NJ</span></div>
-    <div><b>Meetups</b><span>Pick a spot that works</span></div>
+    
   </div></div>
   <section><div class="wrap">
     <div class="sh reveal"><div><div class="up">01 — Browse</div><h2 style="margin-top:12px">Collections</h2></div><a class="more" href="#/collections">View all</a></div>
@@ -227,7 +227,7 @@ function viewProduct(p) {
         <div class="row" style="gap:10px;margin-top:12px"><span class="vchip">✓ Verified authentic</span>${p.new_arrival ? '<span class="vchip">New arrival</span>' : ""}</div>
         <div id="buybox"></div>
         ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
-        <div class="facts"><div><span class="mut">Condition</span><span>Inspected by hand</span></div><div><span class="mut">Shipping</span><span>${money(C.settings.shipping_cost ?? 10)} · USPS</span></div><div><span class="mut">Local delivery</span><span>${tierText()}</span></div><div><span class="mut">Pickup / meetup</span><span>Free · North Jersey</span></div>
+        <div class="facts"><div><span class="mut">Condition</span><span>Inspected by hand</span></div><div><span class="mut">Shipping</span><span>${money(C.settings.shipping_cost ?? 10)} · USPS</span></div><div><span class="mut">Local delivery</span><span>${tierText()}</span></div><div><span class="mut">Pickup</span><span>Free · Passaic, NJ</span></div>
         ${sized(p) ? `<div><span class="mut">Sizing</span><span>${p.size_type === "shoes" ? "US men's · women's = +1.5" : "Small / Medium / Large"}</span></div>` : ""}
         ${cols.length ? `<div><span class="mut">Collections</span><span>${cols.map((c) => `<a href="#/collection/${c.id}" style="border-bottom:1px solid #555">${esc(c.name)}</a>`).join(", ")}</span></div>` : ""}</div>
       </div></div>
@@ -331,7 +331,7 @@ async function viewAccount(tab) {
 }
 const claimForm = () => `<form id="claimF" class="toolbar" style="margin-top:30px;gap:10px"><span class="mut" style="font-size:13px">Ordered before signing up? Add it with its code:</span><input name="code" placeholder="NJR-XXXXXX" style="max-width:200px;text-transform:uppercase"><button class="btn ghost sm">Add order</button></form>`;
 window.viewAccount = viewAccount;
-window.signOut = async () => { try { await api("/api/account/logout", { method: "POST" }); } catch {} ME = null; $("#acctLink").textContent = "Account"; toast("Signed out"); viewAccount(); };
+window.signOut = async () => { try { await api("/api/account/logout", { method: "POST" }); } catch {} ME = { account: null }; $("#acctLink").textContent = "Account"; toast("Signed out"); if (!$("#sheet").classList.contains("on")) viewAccount(); };
 window.guestLookup = () => viewOrders();
 
 // ---------- guest order lookup ----------
@@ -418,7 +418,7 @@ window.openBag = () => {
     <div class="db">${bag.length ? bag.map((l) => lineHTML(l, true)).join("") : `<div style="padding:60px 0;text-align:center"><p class="mut">Your bag is empty.</p><button class="btn ghost" style="margin-top:22px" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>`}</div>
     ${bag.length ? `<div class="df"><div class="sum">
       <div><span>Products</span><span>${bag.length}</span></div><div><span>Items</span><span>${units}</span></div>
-      <div><span>Subtotal</span><span>${money(sub(bag))}</span></div>${(() => { const d = dealFor(bag); return d ? `<div><span>Deal · ${esc(d.name)}</span><span>−${money(d.amount)}</span></div>` : ""; })()}<div><span>Delivery / pickup / meetup</span><span>At checkout</span></div></div>
+      <div><span>Subtotal</span><span>${money(sub(bag))}</span></div>${(() => { const d = dealFor(bag); return d ? `<div><span>Deal · ${esc(d.name)}</span><span>−${money(d.amount)}</span></div>` : ""; })()}<div><span>Shipping / delivery / pickup</span><span>At checkout</span></div></div>
       <button class="btn" style="width:100%;margin-top:18px" onclick="checkout()">Checkout · ${money(sub(bag) - (dealFor(bag)?.amount || 0))}</button>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="closeAll()">Continue shopping</button></div>` : ""}`;
   $("#bag").classList.add("on"); $("#scrim").classList.add("on");
@@ -433,7 +433,7 @@ window.checkout = () => startCheckout(bag.map((l) => ({ ...l })), false);
 function startCheckout(lines, direct) {
   if (!lines.length) return;
   const prof = { ...LS.get("profile", {}), ...(ME && ME.account ? { name: ME.account.name, email: ME.account.email, ...(ME.account.address ? { address: ME.account.address } : {}) } : {}) };
-  co = { lines, direct, ful: prof.ful || "shipping", key: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(), step: 1,
+  co = { lines, direct, ful: ["shipping", "delivery", "pickup"].includes(prof.ful) ? prof.ful : "shipping", key: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random(), step: 1,
     info: { name: prof.name || "", email: prof.email || "", address: prof.address || "", spot: prof.spot || "", notes: "" }, save: true, code: null, disc: 0, codeLabel: "" };
   $("#bag").classList.remove("on"); $("#scrim").classList.remove("on");
   document.body.style.overflow = "hidden"; $("#sheet").classList.add("on"); drawCheckout();
@@ -462,6 +462,31 @@ function bindCode() {
 function drawCheckout(err = "") {
   const i = co.info;
   const head = `<div class="dh" style="position:fixed;top:0;left:0;right:0;background:#000;z-index:2"><h3>Checkout</h3><button class="x" onclick="closeAll()" aria-label="Close">×</button></div>`;
+  if (co.step === 1 && !(ME && ME.account)) {
+    const t = co.authTab || "up";
+    $("#sheet").innerHTML = head + `<div class="wrap co"><div>
+      <div class="up mut">Account needed</div>
+      <h3 style="font-weight:400;font-size:28px;text-transform:uppercase;letter-spacing:-.02em;margin-top:12px">${t === "up" ? "Create an account" : "Sign in"} to place your order</h3>
+      <p class="mut" style="font-size:13px;margin-top:10px;line-height:1.6">Your bag is saved. Your account keeps every confirmation code and order status in one place.</p>
+      <div class="seg" style="margin:22px 0 6px"><button class="${t === "up" ? "on" : ""}" onclick="co.authTab='up';drawCheckout()">Create account</button><button class="${t === "in" ? "on" : ""}" onclick="co.authTab='in';drawCheckout()">Sign in</button></div>
+      <form id="coAuth" novalidate>
+        ${t === "up" ? `<label>Full name</label><input name="name" autocomplete="name" maxlength="120" value="${esc(co.info.name)}">` : ""}
+        <label>Email</label><input name="email" type="email" autocomplete="email" maxlength="200" value="${esc(co.info.email)}">
+        <label>Password${t === "up" ? " (8+ characters)" : ""}</label>${pwField("password", "", t === "up" ? "new-password" : "current-password")}
+        <button class="btn" style="width:100%;margin-top:26px">${t === "up" ? "Create account & continue" : "Sign in & continue"}</button><div class="err">${esc(err)}</div>
+      </form></div>${summary()}</div>`;
+    bindCode();
+    $("#coAuth").onsubmit = async (e) => {
+      e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector(".btn"); b.disabled = true;
+      try {
+        await api(t === "up" ? "/api/account/register" : "/api/account/login", { method: "POST", body: JSON.stringify(f) });
+        await loadMe(); const A = ME.account;
+        co.info = { ...co.info, name: co.info.name || A.name, email: A.email, address: co.info.address || A.address || "" };
+        toast(t === "up" ? "Account created" : "Signed in"); drawCheckout();
+      } catch (err2) { drawCheckout(err2.message); }
+    };
+    return;
+  }
   if (co.step === 1) {
     const addrLabel = { shipping: "Shipping address", delivery: "Delivery address", pickup: "", meetup: "Meetup spot" }[co.ful];
     const addrPh = co.ful === "meetup" ? "e.g. Willowbrook Mall entrance, Wayne — or anywhere in North Jersey" : "Street, city, state, ZIP";
@@ -470,10 +495,9 @@ function drawCheckout(err = "") {
       <label>How do you want it?</label><div class="opts">
         <button type="button" class="opt ${co.ful === "shipping" ? "on" : ""}" data-f="shipping"><b>Shipping</b>${money(Number(C.settings.shipping_cost ?? 10))} · USPS, anywhere in the US</button>
         <button type="button" class="opt ${co.ful === "delivery" ? "on" : ""}" data-f="delivery"><b>Local delivery</b>$${tiers()[0][1]}–$${tiers().at(-1)[1]} · we drive it to you</button>
-        <button type="button" class="opt ${co.ful === "pickup" ? "on" : ""}" data-f="pickup"><b>Pickup</b>Free · Passaic, NJ</button>
-        <button type="button" class="opt ${co.ful === "meetup" ? "on" : ""}" data-f="meetup"><b>Meetup spot</b>Free · you pick the spot</button></div>
+        <button type="button" class="opt ${co.ful === "pickup" ? "on" : ""}" data-f="pickup"><b>Pickup</b>Free · Passaic, NJ</button></div>
       <label>Full name</label><input name="name" value="${esc(i.name)}" maxlength="120" autocomplete="name">
-      <label>Email</label><input name="email" type="email" value="${esc(i.email)}" maxlength="200" autocomplete="email">
+      <label>Email</label><input name="email" type="email" value="${esc(ME.account.email)}" readonly style="opacity:.7"><p class="mut" style="font-size:12px;margin-top:6px">Signed in as ${esc(ME.account.email)} · <a href="#" onclick="signOut().then(()=>drawCheckout());return false" style="color:#fff;border-bottom:1px solid #555">not you?</a></p>
       ${co.ful === "pickup" ? `<div class="pickbox"><span class="up mut">Pickup spot</span><b>${esc(PICKUP())}</b><a href="https://maps.google.com/?q=${encodeURIComponent(PICKUP())}" target="_blank" rel="noopener">Open in Maps ↗</a><p class="mut">We'll email you to set a pickup time.</p></div>` : `
       <label>${addrLabel}</label><textarea name="${co.ful === "meetup" ? "spot" : "address"}" rows="3" maxlength="600" ${co.ful === "meetup" ? "" : 'autocomplete="street-address"'} placeholder="${addrPh}">${esc(co.ful === "meetup" ? i.spot : i.address)}</textarea>`}
       ${co.ful === "delivery" ? `<div class="quote" id="quoteBox">${quoteHTML()}</div>` : ""}
@@ -535,14 +559,14 @@ async function place() {
         <div class="up mut">Thank you, ${esc(i.name.split(" ")[0])}</div>
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
-        <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
+        <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
         <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(price(x.p))} × ${x.qty}</div></div><div style="font-size:13px">${money(price(x.p) * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
         <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
         <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/account'">${ME && ME.account ? "My orders" : "Create account to track"}</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
       </div>`;
     loadCatalogQuiet();
-  } catch (e) { await loadCatalogQuiet(); drawCheckout(e.message); }
+  } catch (e) { await loadCatalogQuiet(); if (/sign in/i.test(e.message)) { await loadMe(); co.step = 1; } drawCheckout(e.message); }
 }
 async function loadCatalogQuiet() { try { C = await (await fetch("/api/catalog", { cache: "no-store" })).json(); } catch {} }
 

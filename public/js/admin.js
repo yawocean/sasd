@@ -198,7 +198,7 @@ boot();
 
 var tiersE = [[10, 5], [20, 10], [30, 15]];
 function drawTiers() {
-  $("#sTiers").innerHTML = tiersE.map(([m, f], i) => `<div class="tier"><span class="mut">${i ? "Up to" : "0 –"}</span><input type="number" min="1" value="${m}" data-i="${i}" data-k="0"><span class="mut">min → $</span><input type="number" min="0" step="0.5" value="${f}" data-i="${i}" data-k="1"><button type="button" class="btn danger sm" onclick="tiersE.splice(${i},1);drawTiers()">×</button></div>`).join("") + `<p class="mut" style="font-size:12px;margin-top:6px">Farther than the last tier = no local delivery (they can ship or meet up).</p>`;
+  $("#sTiers").innerHTML = tiersE.map(([m, f], i) => `<div class="tier"><span class="mut">${i ? "Up to" : "0 –"}</span><input type="number" min="1" value="${m}" data-i="${i}" data-k="0"><span class="mut">min → $</span><input type="number" min="0" step="0.5" value="${f}" data-i="${i}" data-k="1"><button type="button" class="btn danger sm" onclick="tiersE.splice(${i},1);drawTiers()">×</button></div>`).join("") + `<p class="mut" style="font-size:12px;margin-top:6px">Farther than the last tier = no local delivery (they can ship or pick up).</p>`;
   $$("#sTiers input").forEach((el) => (el.oninput = () => (tiersE[el.dataset.i][el.dataset.k] = +el.value)));
 }
 window.addTier = () => { const l = tiersE[tiersE.length - 1] || [0, 0]; tiersE.push([l[0] + 10, l[1] + 5]); drawTiers(); };
