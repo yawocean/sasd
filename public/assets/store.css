@@ -24,7 +24,7 @@ header.solid{background:rgba(0,0,0,.78);backdrop-filter:blur(14px);-webkit-backd
 .menubtn span{height:1px;background:#fff;display:block;transition:transform .3s}
 body.menu .menubtn span:first-child{transform:translateY(4px) rotate(45deg)}body.menu .menubtn span:last-child{transform:translateY(-4px) rotate(-45deg)}
 /* ---------- hero ---------- */
-.hero{height:100svh;min-height:560px;display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:12vh}
+.hero{height:72svh;min-height:480px;max-height:720px;display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:7vh}
 .hero h1{font-weight:300;font-size:clamp(44px,8.4vw,128px);line-height:.92;letter-spacing:-.035em;text-transform:uppercase}
 .hero h1 b{font-weight:600}
 .hero p{max-width:440px;color:#bdbdbd;margin:22px 0 34px;font-size:15px}
