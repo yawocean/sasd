@@ -38,6 +38,6 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
  ('about_title','Hand-checked. North Jersey based.'),
  ('about_text','We source, authenticate and ship sneakers, streetwear and accessories. Every piece is inspected before it is listed.'),
  ('about_image','/assets/img/stock.jpg'),
- ('instagram','northjerseyresells'),
+ ('instagram','north_jerseyresells'),
  ('shipping_cost','10');
 CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, type TEXT, data BLOB);
