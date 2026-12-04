@@ -301,3 +301,5 @@ footer{border-top:1px solid var(--line);padding:60px 0 30px;background:#000}
 .bulk>div:not(.up) span:nth-child(2){color:var(--mut)}
 .bulk b{font-weight:500}
 .bulk p{font-size:11px;margin-top:10px}
+
+.warnbox{margin:18px 0 0;padding:12px 14px;border:1px solid #e5484d;color:#ff8a8d;background:rgba(229,72,77,.08);font-size:12px;font-weight:600;letter-spacing:.06em;line-height:1.5;text-transform:uppercase}
