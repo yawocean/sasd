@@ -533,6 +533,10 @@ async function admin(req, env, path) {
         const ex = await env.DB.prepare("SELECT 1 FROM collections WHERE id=?").bind(cid).first();
         if (ex) await env.DB.prepare("UPDATE collections SET name=?,description=?,cover_image=?,active=? WHERE id=?").bind(name, desc, cover, act, cid).run();
         else await env.DB.prepare("INSERT INTO collections(id,name,description,cover_image,active,display_order) VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(display_order),0)+1 FROM collections))").bind(cid, name, desc, cover, act).run();
+        if (Array.isArray(body.products)) {
+          const pids = body.products.map((x) => str(x, 64)).slice(0, 2000);
+          await env.DB.batch([env.DB.prepare("DELETE FROM product_collections WHERE collection_id=?").bind(cid), ...pids.map((pid) => env.DB.prepare("INSERT OR IGNORE INTO product_collections SELECT id, ? FROM products WHERE id=?").bind(cid, pid))]);
+        }
         await log(env, ex ? "collection updated" : "collection added", name);
         return json({ id: cid });
       }

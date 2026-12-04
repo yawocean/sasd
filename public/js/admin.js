@@ -158,11 +158,12 @@ window.editCollection = (id) => {
     <form id="cf"><label>Name</label><input name="name" value="${esc(c.name)}" required>
     <label>Short description</label><textarea name="description" rows="3">${esc(c.description || "")}</textarea>
     <label>Cover photo</label><div class="row"><img id="cCover" src="${esc(cover || "")}" style="width:160px;height:110px;object-fit:cover;background:var(--bg3)"><label class="btn ghost sm" style="margin:0;color:#fff">Upload<input type="file" accept="image/*" hidden id="cUp"></label></div>
+    <label>Items in this collection</label><div class="checks" style="max-height:260px;overflow:auto;border:1px solid var(--line,#2a2a2a);padding:10px">${D.products.map((p) => `<label><input type="checkbox" name="prod" value="${p.id}" ${id && p.collections.includes(id) ? "checked" : ""}>${esc(p.name)}</label>`).join("") || '<span class="mut" style="font-size:13px">No listings yet.</span>'}</div>
     <div class="checks" style="margin-top:16px"><label><input type="checkbox" name="active" ${c.active ? "checked" : ""}>Visible in store</label></div>
     <button class="btn" style="margin-top:26px;width:100%">Save collection</button></form>`);
   $("#cUp").onchange = async (e) => { try { toast("Uploading…"); cover = await upload(e.target.files[0], "collections"); $("#cCover").src = cover; toast("Cover set"); } catch (err) { toast(err.message); } };
   $("#cf").onsubmit = async (e) => { e.preventDefault(); const f = new FormData(e.target);
-    await run(() => post("/api/admin/collections", { id, name: f.get("name"), description: f.get("description"), cover_image: cover, active: !!f.get("active") }), "Collection saved"); closeDrawer(); };
+    await run(() => post("/api/admin/collections", { id, name: f.get("name"), description: f.get("description"), cover_image: cover, active: !!f.get("active"), products: f.getAll("prod") }), "Collection saved"); closeDrawer(); };
 };
 
 // ---------- testimonials ----------
