@@ -476,12 +476,13 @@ function bindCode() {
 function drawCheckout(err = "") {
   const i = co.info;
   const head = `<div class="dh" style="position:fixed;top:0;left:0;right:0;background:#000;z-index:2"><h3>Checkout</h3><button class="x" onclick="closeAll()" aria-label="Close">×</button></div>`;
-  if (co.step === 1 && !(ME && ME.account)) {
+  if (co.step === 1 && !(ME && ME.account) && !co.guest) {
     const t = co.authTab || "up";
     $("#sheet").innerHTML = head + `<div class="wrap co"><div>
       <div class="up mut">Account needed</div>
-      <h3 style="font-weight:400;font-size:28px;text-transform:uppercase;letter-spacing:-.02em;margin-top:12px">${t === "up" ? "Create an account" : "Sign in"} to place your order</h3>
-      <p class="mut" style="font-size:13px;margin-top:10px;line-height:1.6">Your bag is saved. Your account keeps every confirmation code and order status in one place.</p>
+      <h3 style="font-weight:400;font-size:28px;text-transform:uppercase;letter-spacing:-.02em;margin-top:12px">${t === "up" ? "Create an account" : "Sign in"} or check out as a guest</h3>
+      <p class="mut" style="font-size:13px;margin-top:10px;line-height:1.6">Your bag is saved. An account keeps every confirmation code and order status in one place.</p>
+      <button type="button" class="btn ghost" style="width:100%;margin-top:18px" onclick="co.guest=true;drawCheckout()">Continue as guest</button>
       <div class="seg" style="margin:22px 0 6px"><button class="${t === "up" ? "on" : ""}" onclick="co.authTab='up';drawCheckout()">Create account</button><button class="${t === "in" ? "on" : ""}" onclick="co.authTab='in';drawCheckout()">Sign in</button></div>
       <form id="coAuth" novalidate>
         ${t === "up" ? `<label>Full name</label><input name="name" autocomplete="name" maxlength="120" value="${esc(co.info.name)}">` : ""}
@@ -511,7 +512,7 @@ function drawCheckout(err = "") {
         <button type="button" class="opt ${co.ful === "delivery" ? "on" : ""}" data-f="delivery"><b>Local delivery</b>$${tiers()[0][1]}–$${tiers().at(-1)[1]} · we drive it to you</button>
         <button type="button" class="opt ${co.ful === "pickup" ? "on" : ""}" data-f="pickup"><b>Pickup</b>Free · Passaic, NJ</button></div>
       <label>Full name</label><input name="name" value="${esc(i.name)}" maxlength="120" autocomplete="name">
-      <label>Email</label><input name="email" type="email" value="${esc(ME.account.email)}" readonly style="opacity:.7"><p class="mut" style="font-size:12px;margin-top:6px">Signed in as ${esc(ME.account.email)} · <a href="#" onclick="signOut().then(()=>drawCheckout());return false" style="color:#fff;border-bottom:1px solid #555">not you?</a></p>
+      <label>Email</label>${ME && ME.account ? `<input name="email" type="email" value="${esc(ME.account.email)}" readonly style="opacity:.7"><p class="mut" style="font-size:12px;margin-top:6px">Signed in as ${esc(ME.account.email)} · <a href="#" onclick="signOut().then(()=>drawCheckout());return false" style="color:#fff;border-bottom:1px solid #555">not you?</a></p>` : `<input name="email" type="email" value="${esc(co.info.email)}" autocomplete="email" maxlength="200" placeholder="you@example.com"><p class="mut" style="font-size:12px;margin-top:6px">Guest checkout · <a href="#" onclick="co.guest=false;co.authTab='in';drawCheckout();return false" style="color:#fff;border-bottom:1px solid #555">sign in instead</a></p>`}
       ${co.ful === "pickup" ? `<div class="pickbox"><span class="up mut">Pickup spot</span><b>${esc(PICKUP())}</b><a href="https://maps.google.com/?q=${encodeURIComponent(PICKUP())}" target="_blank" rel="noopener">Open in Maps ↗</a><p class="mut">We'll email you to set a pickup time.</p></div>` : `
       <label>${addrLabel}</label><textarea name="${co.ful === "meetup" ? "spot" : "address"}" rows="3" maxlength="600" ${co.ful === "meetup" ? "" : 'autocomplete="street-address"'} placeholder="${addrPh}">${esc(co.ful === "meetup" ? i.spot : i.address)}</textarea>`}
       ${co.ful === "delivery" ? `<div class="quote" id="quoteBox">${quoteHTML()}</div>` : ""}
@@ -582,7 +583,7 @@ async function place() {
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
         ${zelleBox(r.code, r.total)}
-        <p class="mut" style="line-height:1.7">Keep this code — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
+        <p class="mut" style="line-height:1.7">Keep this code${ME && ME.account ? ` — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>` : " — screenshot it or write it down"}. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
         <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(x.u)} × ${x.qty}</div></div><div style="font-size:13px">${money(x.u * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
         <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Zelle", ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>

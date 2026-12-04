@@ -283,7 +283,6 @@ async function placeOrder(req, env, ctx) {
   const ful = str(b.customer?.fulfillment, 20); let ship = str(b.customer?.shipping, 600); const notes = str(b.customer?.notes, 1000);
   const dup = key && await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
   if (dup) return json({ code: dup.confirmation_code, duplicate: true });
-  if (!(await currentAccount(req, env))) return bad("Sign in or create an account to place your order", 401);
   const zelle = str(b.customer?.zelle_name, 120); if (zelle.length < 2) return bad("Add the name on your Zelle account so we can match your payment");
   if (!key || !name) return bad("Name is required");
   if (!isEmail(email)) return bad("A valid email is required");
