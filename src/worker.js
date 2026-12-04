@@ -343,7 +343,7 @@ async function placeOrder(req, env, ctx) {
   const tgItems = items.map((i) => `• ${esc(map[i.id].name)}${i.color ? " — " + esc(i.color) : ""}${i.size ? " — size " + esc(i.size) : ""} ×${i.qty}  $${(i.price * i.qty).toFixed(2)}`).join("\n");
   ctx.waitUntil(sendTelegram(env, `🛒 <b>New order ${code}</b> (unpaid)
 ${esc(name)} · ${esc(email)}
-Zelle name: <b>${esc(zelle)}</b>
+Zelle: <b>${esc(zelle)}</b>
 ${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "USPS shipping" : "Pickup"}: ${esc(ship)}${notes ? "\nNote: " + esc(notes) : ""}
 
 ${tgItems}
@@ -353,7 +353,7 @@ Subtotal $${subtotal.toFixed(2)}${deal ? `\nDeal ${esc(deal.name)} −$${dealAmt
 ${origin}/admin.html`).catch((e) => console.log("tg", e)));
   ctx.waitUntil(sendMail(env, `New order ${code} — $${total.toFixed(2)}`,
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
-     <p>${esc(name)} · ${esc(email)}<br>Zelle name: <b>${esc(zelle)}</b><br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
+     <p>${esc(name)} · ${esc(email)}<br>Zelle: <b>${esc(zelle)}</b><br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
      <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
      <p>Subtotal $${subtotal.toFixed(2)}${deal ? `<br>Deal: ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "Shipping (USPS)" : "Fee"} $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
   return json({ code, subtotal, deal: deal ? deal.name : null, deal_discount: dealAmt, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,
