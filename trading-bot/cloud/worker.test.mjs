@@ -253,7 +253,8 @@ test("ORB: green first candle places one long OTO order with an ATR stop", async
   const posts = f.calls.filter((c) => c.method === "POST" && c.path === "/v2/orders");
   assert.equal(posts.length, 1);
   const o = JSON.parse(posts[0].body);
-  assert.equal(o.symbol, "QQQM"); assert.equal(o.side, "buy"); assert.equal(o.order_class, "oto");
+  assert.equal(o.symbol, "QQQM"); assert.equal(o.side, "buy"); assert.equal(o.order_class, "bracket");
+  assert.equal(o.take_profit.limit_price, 103);                    // 101 + 2R (R = 1)
   assert.equal(o.client_order_id, "ss-orb-2025-03-04");
   assert.equal(o.stop_loss.stop_price, 100);                       // last close 101 - 10% of ATR 10
   assert.equal(o.qty, String(Math.min(Math.floor(500 / 1), Math.floor(400000 / 101), Math.floor(400000 * 0.9 / 101))));
@@ -403,4 +404,20 @@ test("v1Chart: candles plus the levels, structure, FVG, fib and trade the engine
   const c2 = v1Chart(s2, V1, part);
   assert.equal(s2.state, "MARK_ZONE");
   assert.match(c2.zones[0].label, /still deciding/);
+});
+
+test("ORB: target is 2R by default, ORB_TARGET_R overrides, target fill reported once", async () => {
+  const f = fakeAlpaca();
+  await orbTick({ ...ENV, ORB_TARGET_R: "1.5" }, utc("09:36"));
+  const o = JSON.parse(f.calls.find((c) => c.method === "POST" && c.path === "/v2/orders").body);
+  assert.equal(o.take_profit.limit_price, 102.5);                  // 101 + 1.5R
+  const kv = fakeKV();
+  const order = { symbol: "QQQM", side: "buy", qty: "100", filled_qty: "100", filled_avg_price: "101", status: "filled",
+    legs: [{ id: "otp", type: "limit", status: "filled", limit_price: "103", filled_avg_price: "103" },
+      { id: "osl", type: "stop", status: "canceled", stop_price: "100" }] };
+  const g = fakeAlpaca({ orbOrder: order });
+  await orbTick({ ...ENV, STORE: kv }, utc("11:00"));
+  await orbTick({ ...ENV, STORE: kv }, utc("11:01"));
+  assert.equal(g.pushes.filter((p) => p.title.startsWith("QQQM ORB target hit")).length, 1);
+  assert.equal(JSON.parse(kv.m.get("result:orb:2025-03-04")).how, "target");
 });

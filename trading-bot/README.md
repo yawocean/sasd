@@ -150,6 +150,10 @@ All 12 variants were positive in-sample, during a strongly trending period, and 
 afterwards. This matches independent replications: gross returns reproduce, but net returns are
 about zero.
 
+The live cloud ORB bot uses a 2R take profit (bracket order; `ORB_TARGET_R` var, 1–5) with 15:55 ET as
+the backstop exit. This target was set by request, not picked by a backtest: run `orb.py` with
+`target_r=2.0` on your own data before trusting it.
+
 ## TradingView version
 
 `tradingview/sweep_shift.pine` is a Pine Script v6 port of the same rules.

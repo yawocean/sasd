@@ -410,7 +410,7 @@ button.btn:disabled { opacity: 0.5; cursor: wait; }
       return m[b.state] || ["standby", ""];
     }
     if (/^Holding/.test(t)) return ["in trade", "good pulse"];
-    if (/^(Done|Stopped|No ORB|Gap filled|First 5-minute candle closed flat)/.test(t) || /passed without|No trade today/.test(t)) return ["done today", ""];
+    if (/^(Done|Stopped|Target hit|No ORB|Gap filled|First 5-minute candle closed flat)/.test(t) || /passed without|No trade today/.test(t)) return ["done today", ""];
     if (b.plan) return ["armed", "warn pulse"];
     return ["standby", "cyan"];
   }
@@ -443,9 +443,9 @@ button.btn:disabled { opacity: 0.5; cursor: wait; }
       ["Levels", b && b.psh != null ? `high ${num(b.psh)} / low ${num(b.psl)}` : "--"],
       ["Setups", b && b.setups != null ? String(b.setups) : "--"], ["Order", b && b.order ? b.order : "none today"],
     ] : [
-      ["Symbol", "QQQM"], ["Setup", "first 5-min candle sets direction"], ["Window", "enter 09:35, close 15:55 ET"],
-      ["Stop", "10% of 14-day ATR"],
-      ["Plan", b && b.plan ? `${b.plan.dir} ${b.plan.qty} @ ~${num(b.plan.px)} stop ${num(b.plan.stop)}` : "--"],
+      ["Symbol", "QQQM"], ["Setup", "first 5-min candle sets direction"], ["Window", "enter 09:35, latest exit 15:55 ET"],
+      ["Stop", "10% of 14-day ATR"], ["Target", `${b && b.plan && b.plan.targetR ? b.plan.targetR : 2}R take profit, else close 15:55`],
+      ["Plan", b && b.plan ? `${b.plan.dir} ${b.plan.qty} @ ~${num(b.plan.px)} tgt ${num(b.plan.target)} stop ${num(b.plan.stop)}` : "--"],
       ["Order", b && b.order ? b.order : "none today"],
     ];
     let tl = "";

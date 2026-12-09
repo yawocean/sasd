@@ -649,7 +649,9 @@ export function v1Chart(s, P, allBars) {
 }
 
 // ════════════════════════════ ORB: 5-minute opening range breakout on QQQM (paper)
-export const ORB = { symbol: "QQQM", atrFrac: 0.10, atrLen: 14, entryFrom: 9 * 60 + 35, entryTo: 9 * 60 + 40, exitMin: 15 * 60 + 55, riskPct: 0.5, maxLev: 4 };
+export const ORB = { symbol: "QQQM", atrFrac: 0.10, atrLen: 14, entryFrom: 9 * 60 + 35, entryTo: 9 * 60 + 40, exitMin: 15 * 60 + 55, riskPct: 0.5, maxLev: 4, targetR: 2.0 };
+// take profit in R (risk multiples); override with the ORB_TARGET_R var, kept between 1 and 5
+const orbTargetR = (env) => { const x = Number(env.ORB_TARGET_R); return Number.isFinite(x) && x >= 1 && x <= 5 ? x : ORB.targetR; };
 const orbId = (day) => `ss-orb-${day}`;
 
 export async function dailyATR(env, symbol, nowMs, n = ORB.atrLen) {
@@ -701,24 +703,24 @@ export async function orbTick(env, nowMs = Date.now(), dryRun = false) {
     const equity = Number(acct.data.equity), bp = Number(acct.data.buying_power);
     const px = bars[bars.length - 1].c, riskSh = ORB.atrFrac * atr;
     const qty = Math.max(0, Math.min(Math.floor(equity * ORB.riskPct / 100 / riskSh), Math.floor(equity * ORB.maxLev / px), Math.floor(bp * 0.9 / px)));
-    const stop = r2(px - dir * riskSh);
+    const stop = r2(px - dir * riskSh), tR = orbTargetR(env), target = r2(px + dir * tR * riskSh);
     const word = dir === 1 ? "long" : "short";
-    log.plan = { dir: dir === 1 ? "LONG" : "SHORT", qty, px, stop, atr: r2(atr) };
+    log.plan = { dir: dir === 1 ? "LONG" : "SHORT", qty, px, stop, target, targetR: tR, atr: r2(atr) };
     if (now.min > ORB.entryTo) {
       log.thinking = `First candle was ${dir === 1 ? "green" : "red"} (${word}), but the entry window (09:35-09:40) passed without an order. No ORB trade today.`;
       return log;
     }
-    log.thinking = `First candle ${dir === 1 ? "green" : "red"}: going ${word} ${qty} ${S} near ${px.toFixed(2)}, stop ${stop.toFixed(2)} (10% of ATR ${atr.toFixed(2)}). Holds until 15:55 ET.`;
+    log.thinking = `First candle ${dir === 1 ? "green" : "red"}: going ${word} ${qty} ${S} near ${px.toFixed(2)}, stop ${stop.toFixed(2)} (10% of ATR ${atr.toFixed(2)}), target ${target.toFixed(2)} (${tR}R). Else closes 15:55 ET.`;
     if (dryRun || qty < 1) return log;
     const order = {
       symbol: S, qty: String(qty), side: dir === 1 ? "buy" : "sell", type: "market", time_in_force: "day",
-      order_class: "oto", client_order_id: orbId(now.day), stop_loss: { stop_price: stop },
+      order_class: "bracket", client_order_id: orbId(now.day), take_profit: { limit_price: target }, stop_loss: { stop_price: stop },
     };
     const r = await alpaca(env, PAPER, "/v2/orders", { method: "POST", body: JSON.stringify(order) });
     if (r.ok) {
       await push(env, `${S} ORB ${word.toUpperCase()} entered (paper)`,
-        `Entry   ~${px.toFixed(2)} (market)\nStop    ${stop.toFixed(2)}  (10% ATR = ${riskSh.toFixed(2)}/sh)\n` +
-        `Size    ${qty} sh | risk $${(riskSh * qty).toFixed(2)} (${ORB.riskPct}%)\nCloses  15:55 ET`,
+        `Entry   ~${px.toFixed(2)} (market)\nTarget  ${target.toFixed(2)}  (${tR}R)\nStop    ${stop.toFixed(2)}  (10% ATR = ${riskSh.toFixed(2)}/sh)\n` +
+        `Size    ${qty} sh | risk $${(riskSh * qty).toFixed(2)} (${ORB.riskPct}%)\nCloses  15:55 ET if neither hits`,
         "high", ["rocket", dir === 1 ? "chart_with_upwards_trend" : "chart_with_downwards_trend"]);
       log.placed = order;
     } else {
@@ -729,6 +731,18 @@ export async function orbTick(env, nowMs = Date.now(), dryRun = false) {
   }
 
   const stopLeg = (existing.legs || []).find((l) => l.type === "stop");
+  const tpLeg = (existing.legs || []).find((l) => l.type === "limit");
+  if (tpLeg && tpLeg.status === "filled" && !saved) {
+    if (!dryRun) {
+      const res = { ...tradeResult(existing, Number(tpLeg.filled_avg_price)), how: "target" };
+      await saveResult(env, now.day, res, "orb");
+      await push(env, `${S} ORB target hit | ${money(res.pnl)}`,
+        `${res.dir} ${res.qty} sh\nIn  ${res.entry.toFixed(2)}  ->  Out ${res.exit.toFixed(2)}\nResult ${money(res.pnl)}${res.R != null ? ` (${rr(res.R)})` : ""}\nReason: take profit`,
+        "default", ["dart", "white_check_mark"]);
+    }
+    log.thinking = "Target hit earlier today. Done until tomorrow.";
+    return log;
+  }
   if (stopLeg && stopLeg.status === "filled" && !saved) {
     if (!dryRun) {
       const res = { ...tradeResult(existing, Number(stopLeg.filled_avg_price)), how: "stop" };
@@ -762,7 +776,7 @@ export async function orbTick(env, nowMs = Date.now(), dryRun = false) {
     }
   }
   log.thinking = saved ? `Done today: ${saved.how || "no trade"} ${saved.pnl != null ? money(saved.pnl) : ""}`.trim()
-    : `Holding ${existing.side === "buy" ? "long" : "short"} ${existing.filled_qty || existing.qty} ${S}${existing.filled_avg_price ? " from " + Number(existing.filled_avg_price).toFixed(2) : ""}, stop ${stopLeg ? stopLeg.stop_price : "-"}. Closes 15:55 ET.`;
+    : `Holding ${existing.side === "buy" ? "long" : "short"} ${existing.filled_qty || existing.qty} ${S}${existing.filled_avg_price ? " from " + Number(existing.filled_avg_price).toFixed(2) : ""}, target ${tpLeg ? tpLeg.limit_price : "-"}, stop ${stopLeg ? stopLeg.stop_price : "-"}. Closes 15:55 ET if neither hits.`;
   return log;
 }
 
