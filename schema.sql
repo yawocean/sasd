@@ -78,3 +78,4 @@ ALTER TABLE accounts ADD COLUMN zelle_name TEXT;
 
 ALTER TABLE products ADD COLUMN cost REAL;
 ALTER TABLE order_items ADD COLUMN cost REAL;
+ALTER TABLE orders ADD COLUMN payment_method TEXT;

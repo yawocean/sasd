@@ -44,7 +44,7 @@ function ocard(o) {
     <div class="top"><b>${o.confirmation_code}</b><span>${money(o.total)}</span></div>
     <div>${esc(o.customer_name)}</div>
     <div class="mut" style="font-size:12px;margin-top:2px">${esc(o.items.map((i) => i.product_name).join(", ").slice(0, 70))}</div>
-    <div class="sub"><span><span class="dot ${o.payment_status === "paid" ? "paid" : ""}"></span>${o.payment_status} · ${o.fulfillment}</span><span class="${late ? "late" : ""}">${units} item${units > 1 ? "s" : ""} · ${ago(o.created_at)}</span></div>
+    <div class="sub"><span><span class="dot ${o.payment_status === "paid" ? "paid" : ""}"></span>${o.payment_status}${o.payment_method === "cash" ? " · CASH" : ""} · ${o.fulfillment}</span><span class="${late ? "late" : ""}">${units} item${units > 1 ? "s" : ""} · ${ago(o.created_at)}</span></div>
     ${o.notes_log.length ? `<div class="mut" style="font-size:11px;margin-top:6px">✎ ${o.notes_log.length} note${o.notes_log.length > 1 ? "s" : ""}</div>` : ""}</div>`;
 }
 async function moveOrder(id, s) {

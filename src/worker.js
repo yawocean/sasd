@@ -204,7 +204,7 @@ async function startAcctSession(env, id) {
   return { "set-cookie": `njr_c=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 86400}` };
 }
 async function accountOrders(env, acct) {
-  const os = await env.DB.prepare("SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,promo,promo_discount,shipping_cost,total,status,payment_status,created_at FROM orders WHERE account_id=? ORDER BY created_at DESC LIMIT 200").bind(acct.id).all();
+  const os = await env.DB.prepare("SELECT id,confirmation_code,customer_name,fulfillment,shipping_information,subtotal,discount,promo,promo_discount,shipping_cost,total,status,payment_status,payment_method,created_at FROM orders WHERE account_id=? ORDER BY created_at DESC LIMIT 200").bind(acct.id).all();
   if (!os.results.length) return [];
   const its = await env.DB.prepare(`SELECT order_id,product_name,image_url,unit_price,quantity,size,color FROM order_items WHERE order_id IN (${os.results.map(() => "?").join(",")})`).bind(...os.results.map((o) => o.id)).all();
   return os.results.map(({ id, ...o }) => ({ ...o, items: its.results.filter((i) => i.order_id === id).map(({ order_id, ...i }) => i) }));
@@ -283,10 +283,11 @@ async function placeOrder(req, env, ctx) {
   const ful = str(b.customer?.fulfillment, 20); let ship = str(b.customer?.shipping, 600); const notes = str(b.customer?.notes, 1000);
   const dup = key && await env.DB.prepare("SELECT confirmation_code FROM orders WHERE idempotency_key=?").bind(key).first();
   if (dup) return json({ code: dup.confirmation_code, duplicate: true });
-  const zelle = str(b.customer?.zelle_name, 120); if (zelle.length < 2) return bad("Add the name on your Zelle account so we can match your payment");
+  const cash = b.customer?.payment_method === "cash", zelle = str(b.customer?.zelle_name, 120); if (!cash && zelle.length < 2) return bad("Add the name on your Zelle account so we can match your payment");
   if (!key || !name) return bad("Name is required");
   if (!isEmail(email)) return bad("A valid email is required");
   if (!["delivery", "pickup", "shipping"].includes(ful)) return bad("Choose shipping, local delivery or pickup");
+  if (cash && ful !== "pickup") return bad("Cash is only for pickup");
   if (ful === "pickup") ship = "Pickup at " + (await deliverySettings(env)).pickup + (ship ? " — customer address: " + ship : "");
   if (ship.length < 3) return bad(ful === "meetup" ? "Add a meetup spot" : "Address is required");
   const items = Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ id: str(i.id, 64), size: i.size ? str(i.size, 10) : null, color: i.color ? str(i.color, 40) : null, qty: parseInt(i.qty) })) : [];
@@ -345,8 +346,8 @@ async function placeOrder(req, env, ctx) {
   if (acct && !acct.zelle_name) ctx.waitUntil(env.DB.prepare("UPDATE accounts SET zelle_name=? WHERE id=?").bind(zelle, acct.id).run());
   // One transaction: CHECK(quantity>=0) on products and product_sizes makes any oversell roll everything back.
   const stmts = [
-    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount,promo,promo_discount,account_id,zelle_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount, deal ? deal.name : null, dealAmt, acct ? acct.id : null, zelle),
+    env.DB.prepare(`INSERT INTO orders(id,confirmation_code,idempotency_key,customer_name,customer_email,fulfillment,shipping_information,notes,subtotal,shipping_cost,total,discount_code,discount,promo,promo_discount,account_id,zelle_name,payment_method) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orderId, code, key, name, email, ful, ship, notes, subtotal, shipCost, total, dc.code, dc.discount, deal ? deal.name : null, dealAmt, acct ? acct.id : null, zelle, cash ? "cash" : "zelle"),
   ];
   for (const i of items) {
     const p = map[i.id];
@@ -367,7 +368,7 @@ async function placeOrder(req, env, ctx) {
   const tgItems = items.map((i) => `• ${esc(map[i.id].name)}${i.color ? " — " + esc(i.color) : ""}${i.size ? " — size " + esc(i.size) : ""} ×${i.qty}  $${(i.price * i.qty).toFixed(2)}`).join("\n");
   ctx.waitUntil(sendTelegram(env, `🛒 <b>New order ${code}</b> (unpaid)
 ${esc(name)} · ${esc(email)}
-Zelle: <b>${esc(zelle)}</b>
+${cash ? "💵 <b>CASH at pickup</b>" : "Zelle: <b>" + esc(zelle) + "</b>"}
 ${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "USPS shipping" : "Pickup"}: ${esc(ship)}${notes ? "\nNote: " + esc(notes) : ""}
 
 ${tgItems}
@@ -377,7 +378,7 @@ Subtotal $${subtotal.toFixed(2)}${deal ? `\nDeal ${esc(deal.name)} −$${dealAmt
 ${origin}/admin.html`).catch((e) => console.log("tg", e)));
   ctx.waitUntil(sendMail(env, `New order ${code} — $${total.toFixed(2)}`,
     `<h2>New order ${code}</h2><p><b>UNPAID order request</b> · ${new Date().toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
-     <p>${esc(name)} · ${esc(email)}<br>Zelle: <b>${esc(zelle)}</b><br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
+     <p>${esc(name)} · ${esc(email)}<br>${cash ? "Payment: <b>CASH at pickup</b>" : "Zelle: <b>" + esc(zelle) + "</b>"}<br>Fulfillment: ${ful}<br>${esc(ship)}<br>${esc(notes)}</p>
      <table border="1" cellpadding="6" style="border-collapse:collapse">${lines}</table>
      <p>Subtotal $${subtotal.toFixed(2)}${deal ? `<br>Deal: ${esc(deal.name)} −$${dealAmt.toFixed(2)}` : ""}${dc.code ? `<br>Discount ${dc.code} −$${dc.discount.toFixed(2)}` : ""}<br>${ful === "delivery" ? "Local delivery" : ful === "shipping" ? "Shipping (USPS)" : "Fee"} $${shipCost.toFixed(2)}<br><b>Total $${total.toFixed(2)}</b></p>`, email).catch((e) => console.log("mail", e)));
   return json({ code, subtotal, deal: deal ? deal.name : null, deal_discount: dealAmt, discount: dc.discount, discount_code: dc.code, shipping: shipCost, total,

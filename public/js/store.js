@@ -371,7 +371,7 @@ function orderCard(o) {
   return `<div class="ocard2"><div class="row" style="justify-content:space-between"><div><b style="letter-spacing:.08em">${esc(o.confirmation_code)}</b> <span class="mut" style="font-size:12px">· ${new Date(o.created_at.replace(" ", "T") + "Z").toLocaleDateString()}</span></div>
     <div><span class="badge ${o.payment_status === "paid" ? "w" : ""}">${o.payment_status}</span> <span class="badge">${cancelled ? "Cancelled" : STEPL[i] || o.status}</span></div></div>
     ${cancelled ? "" : `<div class="steps">${STEPL.map((l, k) => `<div class="${k <= i ? "on" : ""}"><i></i><span>${o.fulfillment !== "delivery" && o.fulfillment !== "shipping" && k === 3 ? "Ready" : l}</span></div>`).join("")}</div>`}
-    ${o.payment_status === "unpaid" && o.status !== "cancelled" ? `<details class="paydet"><summary>Pay with Zelle</summary>${zelleBox(o.confirmation_code, o.total)}</details>` : ""}
+    ${o.payment_status === "unpaid" && o.status !== "cancelled" ? `${o.payment_method === "cash" ? `<p class="mut" style="font-size:13px;margin-top:10px">Paying cash at pickup — give your confirmation code.</p>` : `<details class="paydet"><summary>Pay with Zelle</summary>${zelleBox(o.confirmation_code, o.total)}</details>`}` : ""}
     ${o.items.map((it) => `<div class="li" style="grid-template-columns:56px 1fr auto;padding:10px 0"><img src="${esc(it.image_url || "")}" style="width:56px;height:68px" alt=""><div><div class="nm">${esc(it.product_name)}</div><div class="mut" style="font-size:12px">${it.color ? esc(it.color) + " · " : ""}${it.size ? "Size " + esc(it.size) + " · " : ""}${money(it.unit_price)} × ${it.quantity}</div></div><div style="font-size:13px">${money(it.unit_price * it.quantity)}</div></div>`).join("")}
     <div class="sum" style="margin-top:10px">${o.promo_discount ? `<div><span>Deal · ${esc(o.promo || "")}</span><span>−${money(o.promo_discount)}</span></div>` : ""}${o.discount ? `<div><span>Discount</span><span>−${money(o.discount)}</span></div>` : ""}<div><span>${fulName(o.fulfillment)}</span><span>${o.shipping_cost ? money(o.shipping_cost) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(o.total)}</span></div></div></div>`;
 }
@@ -524,12 +524,14 @@ function drawCheckout(err = "") {
       <label>${addrLabel}</label><textarea name="${co.ful === "meetup" ? "spot" : "address"}" rows="3" maxlength="600" ${co.ful === "meetup" ? "" : 'autocomplete="street-address"'} placeholder="${addrPh}">${esc(co.ful === "meetup" ? i.spot : i.address)}</textarea>`}
       ${co.ful === "delivery" ? `<div class="quote" id="quoteBox">${quoteHTML()}</div>` : ""}
       ${LS.get("profile", {}).address && (co.ful === "delivery" || co.ful === "shipping") ? `<p class="mut" style="font-size:12px;margin-top:6px">Using your saved address.</p>` : ""}
+      ${co.ful === "pickup" ? `<label>How will you pay?</label><div class="seg" style="margin-bottom:8px"><button type="button" data-pay="zelle" class="${co.pay !== "cash" ? "on" : ""}">Zelle</button><button type="button" data-pay="cash" class="${co.pay === "cash" ? "on" : ""}">Cash at pickup</button></div>` : ""}
+      ${co.ful === "pickup" && co.pay === "cash" ? `<p class="mut" style="font-size:13px;line-height:1.6;margin-top:6px">Pay in cash when you pick up. Nothing to send now — just give us your confirmation code.</p>` : `
       <label>Your Zelle — how will the payment show up?</label>
       <div class="seg zk" style="margin-bottom:8px">${[["name", "Name"], ["phone", "Phone number"]].map(([k, l]) => `<button type="button" data-zk="${k}" class="${(co.zk || "name") === k ? "on" : ""}">${l}</button>`).join("")}</div>
       ${(co.zk || "name") === "phone"
         ? `<input name="zelle" type="tel" inputmode="tel" value="${esc(i.zelle || "")}" maxlength="20" placeholder="Phone number on your Zelle, e.g. 973-555-0123" autocomplete="tel">`
         : `<input name="zelle" value="${esc(i.zelle || "")}" maxlength="120" placeholder="Name exactly as it shows on Zelle" autocomplete="off">`}
-      <p class="mut" style="font-size:12px;margin-top:6px">Pay with Zelle after you order — this is how we know the money came from you.</p>
+      <p class="mut" style="font-size:12px;margin-top:6px">Pay with Zelle after you order — this is how we know the money came from you.</p>`}
       <label>Notes (optional)</label><textarea name="notes" rows="2" maxlength="1000" placeholder="Instagram handle, best times, questions…">${esc(i.notes)}</textarea>
       <div class="checks" style="margin-top:14px"><label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px;color:#fff;margin:0"><input type="checkbox" id="saveP" ${co.save ? "checked" : ""}>Save my details for next time</label></div>
       <button class="btn" style="width:100%;margin-top:26px">Review order</button><div class="err">${esc(err)}</div>
@@ -537,9 +539,10 @@ function drawCheckout(err = "") {
     $$(".opt").forEach((b) => (b.onclick = () => { keep(); co.ful = b.dataset.f; drawCheckout(); if (co.ful === "delivery" && co.info.address.trim().length > 5 && co.quote?.addr !== co.info.address.trim()) getQuote(); }));
     const ta = $('#coF textarea[name=address]'); if (ta && co.ful === "delivery") ta.onchange = () => { keep(); getQuote(); };
     bindCode();
+    $$("[data-pay]").forEach((b) => (b.onclick = () => { keep(); co.pay = b.dataset.pay; drawCheckout(); }));
     $$(".zk button").forEach((b) => (b.onclick = () => { keep(); if ((co.zk || "name") !== b.dataset.zk) { co.zk = b.dataset.zk; co.info.zelle = ""; } drawCheckout(); }));
     $("#coF").onsubmit = (e) => { e.preventDefault(); keep(); const v = co.info;
-      if ((co.zk || "name") === "phone" ? (v.zelle || "").replace(/\D/g, "").length < 10 : (v.zelle || "").trim().length < 2) return drawCheckout((co.zk || "name") === "phone" ? "Enter the 10-digit phone number on your Zelle." : "Add the name on your Zelle account so we can match your payment.");
+      if (!(co.ful === "pickup" && co.pay === "cash") && ((co.zk || "name") === "phone" ? (v.zelle || "").replace(/\D/g, "").length < 10 : (v.zelle || "").trim().length < 2)) return drawCheckout((co.zk || "name") === "phone" ? "Enter the 10-digit phone number on your Zelle." : "Add the name on your Zelle account so we can match your payment.");
       if (!v.name.trim()) return drawCheckout("Please enter your name.");
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email)) return drawCheckout("Please enter a valid email.");
       if (co.ful !== "pickup" && (co.ful === "meetup" ? v.spot : v.address).trim().length < 3) return drawCheckout(co.ful === "meetup" ? "Please add a meetup spot." : "Please enter your address.");
@@ -551,7 +554,7 @@ function drawCheckout(err = "") {
     $("#sheet").innerHTML = head + `<div class="wrap co"><div>
       <div class="up mut">2 / 2 — Confirm</div>
       <div style="border-top:1px solid var(--line);margin-top:20px">
-        ${[["Name", i.name], ["Email", i.email], ["Zelle", ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where], i.notes ? ["Notes", i.notes] : null].filter(Boolean).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--line);font-size:13px"><span class="mut">${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
+        ${[["Name", i.name], ["Email", i.email], ["Payment", isCash() ? "Cash at pickup" : "Zelle " + ((co.zk || "name") === "phone" ? "(phone) " : "") + i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where], i.notes ? ["Notes", i.notes] : null].filter(Boolean).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:20px;padding:13px 0;border-bottom:1px solid var(--line);font-size:13px"><span class="mut">${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
       <button class="btn" id="placeBtn" style="width:100%;margin-top:26px">Place order request</button>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="co.step=1;drawCheckout()">Edit details</button><div class="err">${esc(err)}</div>
     </div>${summary()}</div>`;
@@ -574,12 +577,13 @@ async function getQuote(thenNext) {
   if (thenNext && co.quote.fee) { $("#coF").requestSubmit(); return; }
   drawCheckout();
 }
+const isCash = () => co.ful === "pickup" && co.pay === "cash";
 function keep() { const f = $("#coF"); if (!f) return; const d = Object.fromEntries(new FormData(f)); co.info = { ...co.info, ...d }; co.save = $("#saveP")?.checked ?? co.save; }
 async function place() {
   const b = $("#placeBtn"); b.disabled = true; b.textContent = "Placing…";
   const i = co.info, where = co.ful === "meetup" ? i.spot : co.ful === "pickup" ? "" : i.address;
   try {
-    const r = await api("/api/orders", { method: "POST", body: JSON.stringify({ key: co.key, items: co.lines, discount_code: co.code, customer: { name: i.name, email: i.email, zelle_name: ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle.trim(), fulfillment: co.ful, shipping: where, notes: i.notes } }) });
+    const r = await api("/api/orders", { method: "POST", body: JSON.stringify({ key: co.key, items: co.lines, discount_code: co.code, customer: { name: i.name, email: i.email, payment_method: isCash() ? "cash" : "zelle", zelle_name: isCash() ? "" : ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle.trim(), fulfillment: co.ful, shipping: where, notes: i.notes } }) });
     if (!co.direct) bag = []; else bag = bag.map((l) => { const x = co.lines.find((y) => lkey(y) === lkey(l)); return x ? { ...l, qty: l.qty - x.qty } : l; }).filter((l) => l.qty > 0);
     saveBag();
     const mine = LS.get("orders", []); mine.unshift({ code: r.code, email: i.email.toLowerCase(), total: r.total, at: new Date().toISOString() }); LS.set("orders", mine.slice(0, 50));
@@ -590,11 +594,11 @@ async function place() {
         <div class="up mut">Thank you, ${esc(i.name.split(" ")[0])}</div>
         <h2 style="font-weight:400;font-size:clamp(34px,5vw,60px);letter-spacing:-.03em;text-transform:uppercase;margin-top:14px;line-height:1">Order request received</h2>
         <div class="code">${esc(r.code)}</div>
-        ${zelleBox(r.code, r.total)}
+        ${isCash() ? `<div class="warnbox" style="border-color:#2a2a2a;color:#fff;background:#0a0a0a;margin:0 0 22px">Paying cash at pickup — bring ${money(r.total)} and just give us this confirmation code.</div>` : zelleBox(r.code, r.total)}
         ${ME && ME.account ? "" : `<div class="warnbox">WARNING: NOT CREATING AN ACCOUNT CAN LEAD TO CONFUSING OR LOST OF CONFIRMATION CODE</div>`}<p class="mut" style="line-height:1.7">Keep this code${ME && ME.account ? ` — it's also saved under <a href="#/account" onclick="closeAll()" style="color:#fff;border-bottom:1px solid #555">My orders</a>` : " — screenshot it or write it down"}. We'll email <b style="color:#fff">${esc(i.email)}</b> to arrange payment and your ${fulName(co.ful).toLowerCase()}. Your items are confirmed once payment is received. You can also DM the code to <a style="color:#fff;border-bottom:1px solid #555" href="https://instagram.com/${esc(IG())}" target="_blank" rel="noopener">@${esc(IG())}</a>. <b style="color:#fff">Not paid yet.</b></p>
         <div style="margin-top:34px">${placed.map((x) => `<div class="li" style="grid-template-columns:64px 1fr auto"><img src="${esc(limg(x.p, x))}" style="width:64px;height:78px" alt=""><div><div class="nm">${esc(x.p.name)}</div><div class="mut" style="font-size:12px">${vlabel(x.p, x) ? esc(vlabel(x.p, x)) + " · " : ""}${money(x.u)} × ${x.qty}</div></div><div style="font-size:13px">${money(x.u * x.qty)}</div></div>`).join("")}</div>
         <div class="sum" style="margin-top:16px"><div><span>Subtotal</span><span>${money(r.subtotal)}</span></div>${r.deal_discount ? `<div><span>Deal · ${esc(r.deal)}</span><span>−${money(r.deal_discount)}</span></div>` : ""}${r.discount ? `<div><span>Discount ${esc(r.discount_code)}</span><span>−${money(r.discount)}</span></div>` : ""}<div><span>${fulName(co.ful)}</span><span>${r.shipping ? money(r.shipping) : "Free"}</span></div><div class="tot"><span>Total</span><span>${money(r.total)}</span></div></div>
-        <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Zelle", ((co.zk || "name") === "phone" ? "Phone " : "") + i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
+        <div class="sum" style="margin-top:26px">${[["Name", i.name], ["Email", i.email], ["Payment", isCash() ? "Cash at pickup" : "Zelle " + ((co.zk || "name") === "phone" ? "(phone) " : "") + i.zelle], ["Method", fulName(co.ful)], [co.ful === "meetup" ? "Meetup spot" : co.ful === "pickup" ? "Pickup spot" : "Address", where || PICKUP()]].map(([k, v]) => `<div><span>${k}</span><span style="text-align:right;white-space:pre-wrap">${esc(v)}</span></div>`).join("")}</div>
         <div style="display:flex;gap:10px;margin-top:34px;flex-wrap:wrap"><button class="btn" onclick="navigator.clipboard?.writeText('${esc(r.code)}');toast('Code copied')">Copy code</button><button class="btn ghost" onclick="closeAll();location.hash='#/account'">${ME && ME.account ? "My orders" : "Create account to track"}</button><button class="btn ghost" onclick="closeAll();location.hash='#/shop'">Continue shopping</button></div>
       </div>`;
     loadCatalogQuiet();
