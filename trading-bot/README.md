@@ -228,20 +228,22 @@ sweep_shift/cli.py        commands: backtest, compare, optimize, synth
 tests/test_strategy.py    scripted long, mirrored short, Mode B, filters, limits
 ```
 
-## Text messages (Bland AI, optional)
+## Free phone messages (Telegram, optional)
 
-The cloud bot can text your phone through Bland's SMS API (`POST https://api.bland.ai/v1/sms/send`).
-You get a text when:
+Besides the ntfy alerts, the cloud bot can message you on Telegram (free). You get a message when:
 - a bot places an order: shares, money in, target (what it hopes to win), stop (what it can lose);
 - a trade closes (target, stop, 15:55 time exit, or Close button): in/out price and P/L;
 - the day is done (16:05 ET, Mon-Fri, only if the bots ran): final P/L for all bots.
 
-Needs a Bland account with SMS enabled (Enterprise or the Agent Phone Plan) and a Bland SMS number. Then:
+Setup (2 minutes):
+1. In Telegram, message **@BotFather**, send `/newbot`, pick a name. It gives you a token.
+2. Open your new bot and send it any message (e.g. "hi").
+3. Open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and copy the number at `"chat":{"id":...`.
+4. Then:
 
-    cd cloud
-    npx wrangler secret put BLAND_API_KEY
-    npx wrangler secret put BLAND_FROM    # your Bland number, e.g. +15551234567
-    npx wrangler secret put BLAND_TO      # your phone, e.g. +15557654321
-    npx wrangler deploy
+       cd cloud
+       npx wrangler secret put TELEGRAM_BOT_TOKEN
+       npx wrangler secret put TELEGRAM_CHAT_ID
+       npx wrangler deploy
 
-Without all three secrets nothing is sent. A failed text never stops trading. Keep the ntfy alerts as a backup.
+Without both secrets nothing is sent. A failed message never stops trading.

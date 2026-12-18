@@ -354,28 +354,27 @@ export async function push(env, title, message, priority = "default", tags = [])
   await fetch("https://ntfy.sh/", { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
 }
 
-// ── text messages through Bland AI (optional). Secrets: BLAND_API_KEY, BLAND_FROM (your Bland number, E.164),
-// BLAND_TO (your phone, E.164). Without all three this does nothing. Never throws: a failed text must not stop trading.
-export async function sms(env, text) {
-  if (!env.BLAND_API_KEY || !env.BLAND_FROM || !env.BLAND_TO) return false;
+// ── free chat messages through a Telegram bot (optional). Secrets: TELEGRAM_BOT_TOKEN (from @BotFather),
+// TELEGRAM_CHAT_ID (your chat with the bot). Without both this does nothing. Never throws: a failed message must not stop trading.
+export async function notify(env, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return false;
   try {
-    const r = await fetch("https://api.bland.ai/v1/sms/send", {
-      method: "POST",
-      headers: { authorization: env.BLAND_API_KEY, "Content-Type": "application/json" },
-      body: JSON.stringify({ user_number: env.BLAND_TO, agent_number: env.BLAND_FROM, agent_message: String(text).slice(0, 600) }),
+    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: String(text).slice(0, 3000) }),
     });
-    if (!r.ok) console.log("bland sms failed", r.status, (await r.text()).slice(0, 200));
+    if (!r.ok) console.log("telegram send failed", r.status);
     return r.ok;
   } catch (e) {
-    console.log("bland sms error", e && e.message || e);
+    console.log("telegram error", e && e.message || e);
     return false;
   }
 }
 const BOT_NAME = { v1: "Sweep&Shift", orb: "ORB", gap: "Gap fill" };
 // text when a bracket order is placed: size, money in, what it hopes to make, what it can lose
-export async function smsEntry(env, bot, symbol, dirTxt, qty, px, stop, target) {
+export async function notifyEntry(env, bot, symbol, dirTxt, qty, px, stop, target) {
   const win = Math.abs(target - px) * qty, lose = Math.abs(px - stop) * qty;
-  await sms(env, `${BOT_NAME[bot]} ${dirTxt} ${symbol} order placed (paper)\n` +
+  await notify(env, `${BOT_NAME[bot]} ${dirTxt} ${symbol} order placed (paper)\n` +
     `${qty} sh @ ~$${px.toFixed(2)} = $${(qty * px).toFixed(0)} in\n` +
     `Target $${target.toFixed(2)}: win ~$${win.toFixed(2)}\nStop $${stop.toFixed(2)}: lose ~$${lose.toFixed(2)}`);
 }
@@ -390,7 +389,7 @@ async function saveResult(env, day, res, strategy = "v1") {
   log.push({ day, strategy, ...res });
   await env.STORE.put("log", JSON.stringify(log.slice(-300)));
   if (res.trade) {   // a trade just closed (target, stop, time exit or manual close): text the fill
-    await sms(env, `${BOT_NAME[strategy] || strategy} ${res.symbol} ${res.dir} FILLED/closed (${res.how})\n` +
+    await notify(env, `${BOT_NAME[strategy] || strategy} ${res.symbol} ${res.dir} FILLED/closed (${res.how})\n` +
       `${res.qty} sh: in $${res.entry.toFixed(2)} out $${res.exit.toFixed(2)}\nResult ${money(res.pnl)}`);
   }
 }
@@ -408,7 +407,7 @@ export async function dailyRecap(env, day) {
   if (!lines.length) return;   // market holiday or the bots never ran
   const text = `Final P/L ${dayLabel(day)}: ${n ? money(total) : "$0.00 (no trades)"}\n` +
     (n ? `${n} trade${n > 1 ? "s" : ""}, ${wins} win${wins === 1 ? "" : "s"}, ${n - wins} loss${n - wins === 1 ? "" : "es"}\n` : "") + lines.join("\n");
-  await sms(env, text);
+  await notify(env, text);
   await push(env, `Day P/L ${n ? money(total) : "$0.00"}`, lines.join("\n"), "default", ["moneybag"]);
 }
 function addDays(day, n) {
@@ -548,7 +547,7 @@ export async function tick(env, nowMs = Date.now(), dryRun = false) {
           `Size    ${tr.qty} sh | risk $${(riskSh * tr.qty).toFixed(2)} (${P.riskPct}%)\n` +
           `Closes  ${hhmm(P.hardFlat)} ET if still open`,
           "high", ["rotating_light", tr.dir === LONG ? "chart_with_upwards_trend" : "chart_with_downwards_trend"]);
-        await smsEntry(env, "v1", symbol, dirTxt, tr.qty, tr.planned, r2(tr.stop), r2(tr.target));
+        await notifyEntry(env, "v1", symbol, dirTxt, tr.qty, tr.planned, r2(tr.stop), r2(tr.target));
         log.placed = order;
       } else {
         await push(env, `${symbol} order FAILED`, `Alpaca said ${r.status}:\n${JSON.stringify(r.data).slice(0, 300)}`, "high", ["warning"]);
@@ -770,7 +769,7 @@ export async function orbTick(env, nowMs = Date.now(), dryRun = false) {
         `Entry   ~${px.toFixed(2)} (market)\nTarget  ${target.toFixed(2)}  (${tR}R)\nStop    ${stop.toFixed(2)}  (10% ATR = ${riskSh.toFixed(2)}/sh)\n` +
         `Size    ${qty} sh | risk $${(riskSh * qty).toFixed(2)} (${ORB.riskPct}%)\nCloses  15:55 ET if neither hits`,
         "high", ["rocket", dir === 1 ? "chart_with_upwards_trend" : "chart_with_downwards_trend"]);
-      await smsEntry(env, "orb", S, word.toUpperCase(), qty, px, stop, target);
+      await notifyEntry(env, "orb", S, word.toUpperCase(), qty, px, stop, target);
       log.placed = order;
     } else {
       await push(env, `${S} ORB order FAILED`, `Alpaca said ${r.status}:\n${JSON.stringify(r.data).slice(0, 300)}`, "high", ["warning"]);
@@ -898,7 +897,7 @@ export async function gapTick(env, nowMs = Date.now(), dryRun = false) {
         `Gap     ${(gp * 100).toFixed(2)}% from ${pc.toFixed(2)}\nEntry   ~${px.toFixed(2)} (market)\nTarget  ${target.toFixed(2)} (gap filled)\n` +
         `Stop    ${stop.toFixed(2)}\nSize    ${qty} sh | risk $${(riskSh * qty).toFixed(2)} (${GAP.riskPct}%)\nCloses  15:55 ET if still open`,
         "high", ["arrows_counterclockwise", dir === 1 ? "chart_with_upwards_trend" : "chart_with_downwards_trend"]);
-      await smsEntry(env, "gap", S, word.toUpperCase(), qty, px, stop, target);
+      await notifyEntry(env, "gap", S, word.toUpperCase(), qty, px, stop, target);
       log.placed = order;
     } else {
       await push(env, `${S} GAP order FAILED`, `Alpaca said ${r.status}:\n${JSON.stringify(r.data).slice(0, 300)}`, "high", ["warning"]);
