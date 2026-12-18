@@ -1,7 +1,7 @@
 // node --test cloud/   — engine + broker logic against a fake Alpaca / ntfy (no network).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Session, SPEC, V1, tick, tickAll, orbTick, dashboardState, explainV1, v1Chart } from "./worker.js";
+import { Session, SPEC, V1, tick, tickAll, orbTick, dashboardState, explainV1, v1Chart, sms, dailyRecap } from "./worker.js";
 
 // Same scripted day as tests/test_strategy.py: PSL 100 swept at 09:50, BOS 10:00, FVG [103,104],
 // leg high 114, touch 10:20, push-out close 105 at 10:25 -> long.
@@ -60,12 +60,13 @@ function dailyBars() {
 }
 
 function fakeAlpaca({ order = null, position = null, orbOrder = null, orbPosition = null, flat = false } = {}) {
-  const calls = [], pushes = [];
+  const calls = [], pushes = [], texts = [];
   const state = { order, position, orbOrder, orbPosition };
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url), method = init.method || "GET";
     calls.push({ method, path: u.pathname + u.search, body: init.body });
     const json = (o, status = 200) => new Response(JSON.stringify(o), { status });
+    if (u.hostname === "api.bland.ai") { texts.push({ path: u.pathname, auth: init.headers.authorization, ...JSON.parse(init.body) }); return json({ data: { status: "processing" }, errors: null }); }
     if (u.hostname === "ntfy.sh") { pushes.push(JSON.parse(init.body)); return new Response("{}"); }
     if (u.pathname === "/v2/account") return json({ equity: "100000", last_equity: "99500", cash: "100000", buying_power: "400000", status: "ACTIVE" });
     if (u.pathname === "/v2/clock") return json({ is_open: true, next_open: "2025-03-05T14:30:00Z", next_close: "2025-03-04T21:00:00Z" });
@@ -98,7 +99,7 @@ function fakeAlpaca({ order = null, position = null, orbOrder = null, orbPositio
     if (u.pathname === "/v2/positions/QQQ" && method === "DELETE") { state.position = null; return json({ id: "close" }); }
     return json({ message: "unexpected " + u.pathname }, 500);
   };
-  return { calls, pushes, state };
+  return { calls, pushes, texts, state };
 }
 const ENV = { ALPACA_KEY_ID: "k", ALPACA_SECRET_KEY: "s", NTFY_TOPIC: "topic-x", SYMBOL: "QQQ", RISK_PCT: "0.5" };
 
@@ -420,4 +421,45 @@ test("ORB: target is 2R by default, ORB_TARGET_R overrides, target fill reported
   await orbTick({ ...ENV, STORE: kv }, utc("11:01"));
   assert.equal(g.pushes.filter((p) => p.title.startsWith("QQQM ORB target hit")).length, 1);
   assert.equal(JSON.parse(kv.m.get("result:orb:2025-03-04")).how, "target");
+});
+
+const BLAND = { BLAND_API_KEY: "bk", BLAND_FROM: "+15550001111", BLAND_TO: "+15552223333" };
+
+test("Bland: no secrets means no text; failures never throw", async () => {
+  const f = fakeAlpaca();
+  assert.equal(await sms(ENV, "hi"), false);
+  assert.equal(f.texts.length, 0);
+  globalThis.fetch = async () => { throw new Error("network down"); };
+  assert.equal(await sms({ ...ENV, ...BLAND }, "hi"), false);
+});
+
+test("Bland: order placed text has size, money in, target win and stop loss", async () => {
+  const f = fakeAlpaca();
+  await orbTick({ ...ENV, ...BLAND }, utc("09:36"));
+  assert.equal(f.texts.length, 1);
+  const t = f.texts[0];
+  assert.equal(t.path, "/v1/sms/send");
+  assert.equal(t.auth, "bk");
+  assert.equal(t.user_number, "+15552223333");
+  assert.equal(t.agent_number, "+15550001111");
+  assert.match(t.agent_message, /^ORB LONG QQQM order placed \(paper\)\n\d+ sh @ ~\$101\.00 = \$\d+ in\nTarget \$\d+\.\d\d: win ~\$/);
+  assert.match(t.agent_message, /Stop \$\d+\.\d\d: lose ~\$/);
+});
+
+test("Bland: fill text on target, then daily final P/L text", async () => {
+  const kv = fakeKV();
+  const order = { symbol: "QQQM", side: "buy", qty: "100", filled_qty: "100", filled_avg_price: "101", status: "filled",
+    legs: [{ id: "otp", type: "limit", status: "filled", limit_price: "103", filled_avg_price: "103" },
+      { id: "osl", type: "stop", status: "canceled", stop_price: "100" }] };
+  const f = fakeAlpaca({ orbOrder: order });
+  const env = { ...ENV, ...BLAND, STORE: kv };
+  await orbTick(env, utc("11:00"));
+  await orbTick(env, utc("11:01"));
+  assert.equal(f.texts.length, 1, "fill text sent once");
+  assert.match(f.texts[0].agent_message, /ORB QQQM LONG FILLED\/closed \(target\)\n100 sh: in \$101\.00 out \$103\.00\nResult \+\$200\.00/);
+  await dailyRecap(env, DAY);
+  const last = f.texts[f.texts.length - 1].agent_message;
+  assert.match(last, /^Final P\/L .*: \+\$200\.00\n1 trade, 1 win, 0 losses\nORB QQQM LONG \+\$200\.00/);
+  await dailyRecap({ ...env, STORE: fakeKV() }, DAY);          // nothing saved (holiday): silent
+  assert.equal(f.texts.length, 2);
 });

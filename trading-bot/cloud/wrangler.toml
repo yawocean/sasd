@@ -16,4 +16,5 @@ SYMBOL = "QQQ"
 RISK_PCT = "0.5"
 
 # secrets (set with `wrangler secret put`): NTFY_TOPIC, STATUS_TOKEN
+# optional text messages via Bland AI: BLAND_API_KEY, BLAND_FROM (your Bland number, +1555...), BLAND_TO (your phone, +1555...)
 # Alpaca paper keys are pasted by the owner at /setup?token=<STATUS_TOKEN> and stored in STORE.

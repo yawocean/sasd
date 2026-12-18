@@ -227,3 +227,21 @@ sweep_shift/report.py     stats and tables
 sweep_shift/cli.py        commands: backtest, compare, optimize, synth
 tests/test_strategy.py    scripted long, mirrored short, Mode B, filters, limits
 ```
+
+## Text messages (Bland AI, optional)
+
+The cloud bot can text your phone through Bland's SMS API (`POST https://api.bland.ai/v1/sms/send`).
+You get a text when:
+- a bot places an order: shares, money in, target (what it hopes to win), stop (what it can lose);
+- a trade closes (target, stop, 15:55 time exit, or Close button): in/out price and P/L;
+- the day is done (16:05 ET, Mon-Fri, only if the bots ran): final P/L for all bots.
+
+Needs a Bland account with SMS enabled (Enterprise or the Agent Phone Plan) and a Bland SMS number. Then:
+
+    cd cloud
+    npx wrangler secret put BLAND_API_KEY
+    npx wrangler secret put BLAND_FROM    # your Bland number, e.g. +15551234567
+    npx wrangler secret put BLAND_TO      # your phone, e.g. +15557654321
+    npx wrangler deploy
+
+Without all three secrets nothing is sent. A failed text never stops trading. Keep the ntfy alerts as a backup.
