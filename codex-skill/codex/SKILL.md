@@ -34,9 +34,13 @@ codex exec --sandbox workspace-write -C "<project folder>" -o /tmp/codex-out.txt
 
 ## Roblox Studio projects
 
-- Codex only sees files on disk. If the game's scripts live only inside Studio, export them first: sync them with Rojo, or have the Roblox Studio MCP tools read the scripts and save them to a folder. Then point `-C` at that folder.
-- Tell Codex the code is Luau for Roblox, and name the services involved (for example DataStoreService or RemoteEvents).
-- After Codex edits files, push the changes back into Studio the same way they came out (Rojo sync or the Studio MCP tools).
+Codex can work inside the open Studio place through Roblox Studio's built-in MCP server.
+
+- One-time setup (the user does this): in Studio, open **Assistant**, click **⋯ → Manage MCP Servers**, and turn on **Enable Studio as MCP server**. Then use **quick connect** there for **Codex CLI** (and **Claude Code**). Studio must be open with the place loaded.
+- Check it worked: `codex mcp list` should show a Roblox Studio server. If it doesn't, ask the user to run quick connect again. Don't guess a config.
+- In the prompt, tell Codex to use its Roblox Studio MCP tools to read and change the place, that the code is Luau, and which services are involved (for example DataStoreService or RemoteEvents).
+- Use `--sandbox workspace-write` only when the user asked for changes. MCP tools can edit the live place, so for a review, tell Codex in the prompt not to change anything.
+- If the MCP server isn't available, fall back to files: export the scripts with Rojo, point `-C` at that folder, and sync them back into Studio afterward.
 
 ## After it answers
 
