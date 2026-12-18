@@ -1,0 +1,396 @@
+//@version=6
+// Sweep & Shift  —  research / paper trading only. Not financial advice.
+// TradingView port of trading-bot/sweep_shift (Python). Use a 5-minute chart of
+// NQ1!, MNQ1!, ES1! or MES1!. Set commission per contract in Properties to match yours.
+// Preset "v1 research" (default): Entry mode A, EQ filter OFF, fixed target 2R,
+// window 0930-1115, hard flat 12:00, FVG up to BOS + 4. "spec / custom" uses the inputs.
+strategy("Sweep & Shift [research]", shorttitle = "Sweep&Shift", overlay = true,
+     initial_capital = 50000, default_qty_type = strategy.fixed, default_qty_value = 1,
+     pyramiding = 0, process_orders_on_close = true, slippage = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.75,
+     max_bars_back = 500, max_boxes_count = 200, max_labels_count = 300)
+
+const string TZ = "America/New_York"
+
+// ───────────────────────────── inputs
+preset = input.string("v1 research", "Preset", options = ["v1 research", "spec / custom"], tooltip = "v1 research overrides: Entry mode A, EQ filter off, 2R target, window 0930-1115, hard flat 12:00, FVG up to BOS + 4. Choose 'spec / custom' to use the inputs below.")
+bool isV1 = preset == "v1 research"
+gS = "Sessions (ET)"
+pmSess  = input.session("0800-0925", "Premarket (key levels)", group = gS)
+winSessIn = input.session("0930-1100", "Window for new setups", group = gS)
+flatHHIn  = input.int(11, "Hard flat hour", group = gS)
+flatMMIn  = input.int(30, "Hard flat minute", group = gS)
+
+gD = "Definitions"
+swingN     = input.int(2, "swing_n", minval = 1, group = gD)
+minSweepTk = input.int(1, "min_sweep_ticks", minval = 0, group = gD)
+bosTimeout = input.int(12, "bos_timeout (bars)", minval = 1, group = gD)
+dispMult   = input.float(1.2, "disp_mult", step = 0.1, group = gD)
+dispLen    = input.int(20, "Displacement lookback (bars)", minval = 1, group = gD)
+minFvgTk   = input.int(2, "min_fvg_ticks", minval = 1, group = gD)
+fvgConfirmIn = input.int(2, "FVG may form up to BOS + n bars", minval = 0, group = gD)
+freezeBars = input.int(2, "Freeze point_0 after n bars w/o new extreme", minval = 1, group = gD)
+
+gE = "Entry / exit"
+entryModeIn  = input.string("A", "Entry mode", options = ["A", "B"], tooltip = "A = push-out close beyond FVG. B = OTE limit order.", group = gE)
+entryFib   = input.float(0.705, "Mode B entry fib", options = [0.62, 0.705, 0.79], group = gE)
+pbTimeout  = input.int(10, "pullback_timeout (bars)", minval = 1, group = gE)
+stopBuffer = input.float(2.0, "stop_buffer (points)", group = gE)
+minRR      = input.float(2.0, "min_rr", step = 0.1, group = gE)
+riskPct    = input.float(0.5, "Risk per trade (% equity)", step = 0.1, minval = 0.05, maxval = 5, group = gE)
+useBE      = input.bool(false, "Move stop to breakeven at +1R", group = gE)
+eqFilterIn   = input.bool(true, "EQ filter (longs below EQ, shorts above)", tooltip = "Research preset v1: OFF", group = gE)
+targetRIn    = input.float(0.0, "Fixed target in R (0 = opposite premarket level)", minval = 0, step = 0.5, tooltip = "Research preset v1: 2", group = gE)
+
+gR = "Risk / news"
+maxWeekR  = input.float(3.0, "max_weekly_loss (R) -> pause rest of week", group = gR)
+skipDates = input.text_area("2023-11-01,2023-12-13,2024-01-31,2024-03-20,2024-05-01,2024-06-12,2024-07-31,2024-09-18,2024-11-07,2024-12-18,2025-01-29,2025-03-19,2025-05-07,2025-06-18,2025-07-30,2025-09-17,2025-10-29,2025-12-10,2026-01-28,2026-03-18,2026-04-29,2026-06-17,2026-07-29,2026-09-16,2026-10-28,2026-12-09", "Skip days yyyy-mm-dd (FOMC prefilled; add CPI / NFP)", group = gR)
+
+showFib = input.bool(true, "Show EQ / OTE lines", group = "Display")
+
+// effective settings (preset overrides)
+string winSess    = isV1 ? "0930-1115" : winSessIn
+int    flatHH     = isV1 ? 12 : flatHHIn
+int    flatMM     = isV1 ? 0 : flatMMIn
+int    fvgConfirm = isV1 ? 4 : fvgConfirmIn
+string entryMode  = isV1 ? "A" : entryModeIn
+bool   eqFilter   = isV1 ? false : eqFilterIn
+float  targetR    = isV1 ? 2.0 : targetRIn
+
+if timeframe.period != "5"
+    runtime.error("Sweep & Shift is defined on 5-minute bars. Switch the chart to 5m.")
+
+// ───────────────────────────── constants / per-bar values
+const int S_IDLE = 0
+const int S_WATCH = 1
+const int S_WAIT_BOS = 2
+const int S_MARK = 3
+const int S_WAIT_PB = 4
+const int S_WAIT_TRIG = 5
+const int S_IN_TRADE = 6
+const int S_DONE = 7
+
+inSess(string s) => not na(time(timeframe.period, s, TZ))
+
+bool   inPM      = inSess(pmSess)
+bool   inWin     = inSess(winSess)
+int    mins      = hour(time, TZ) * 60 + minute(time, TZ)
+int    endMins   = hour(time_close, TZ) * 60 + minute(time_close, TZ)
+int    flatMins  = flatHH * 60 + flatMM
+int    winStart  = int(str.tonumber(str.substring(winSess, 0, 2))) * 60 + int(str.tonumber(str.substring(winSess, 2, 4)))
+int    winEnd    = int(str.tonumber(str.substring(winSess, 5, 7))) * 60 + int(str.tonumber(str.substring(winSess, 7, 9)))
+string dStr      = str.format_time(time, "yyyy-MM-dd", TZ)
+bool   newDay    = dStr != dStr[1]
+float  tick      = syminfo.mintick
+float  body      = math.abs(close - open)
+float  avgBody   = ta.sma(body, dispLen)[1]
+int    wk        = year(time, TZ) * 100 + weekofyear(time, TZ)
+
+// ───────────────────────────── state
+var int   state = S_IDLE
+var float psh = na
+var float psl = na
+var int   dir = 0
+var int   sweepBar = na
+var float p1 = na
+var float p0 = na
+var float structure = na
+var int   bosBar = na
+var int   markBar = na
+var int   lastExt = na
+var bool  frozen = false
+var float fvgTop = na
+var float fvgBot = na
+var float lim = na
+var float tEntry = na
+var float tStop = na
+var float tTarget = na
+var float tRisk = na
+var float riskDollars = na
+var bool  beDone = false
+var float lastSwingHigh = na
+var float lastSwingLow = na
+var int   dayBars = 0
+var float weekR = 0.0
+var int   closedSeen = 0
+var int   tradesAtPlace = 0
+var bool  skipToday = false
+
+fib(float r) => p0 - r * (p0 - p1)
+
+sweepDir(float sh, float sl, float m) =>
+    bool lowS  = not na(sl) and low < sl - m and close > sl
+    bool highS = not na(sh) and high > sh + m and close < sh
+    lowS and highS ? 0 : lowS ? 1 : highS ? -1 : 0
+
+legStep(float curP0, int curLast, bool curFrozen, int d, int fb) =>
+    float np = curP0
+    int   nl = curLast
+    bool  nf = curFrozen
+    if not curFrozen
+        if d == 1 ? high > curP0 : low < curP0
+            np := d == 1 ? high : low
+            nl := bar_index
+        else if bar_index - curLast >= fb
+            nf := true
+    [np, nl, nf]
+
+// ───────────────────────────── bookkeeping
+if wk != wk[1]
+    weekR := 0.0
+if strategy.closedtrades > closedSeen
+    for t = closedSeen to strategy.closedtrades - 1
+        if riskDollars > 0
+            weekR += strategy.closedtrades.profit(t) / riskDollars
+    closedSeen := strategy.closedtrades
+
+if newDay
+    if strategy.position_size != 0
+        strategy.close_all(comment = "day change")
+    strategy.cancel_all()
+    state := S_IDLE
+    psh := na
+    psl := na
+    lastSwingHigh := na
+    lastSwingLow := na
+    dayBars := 0
+    skipToday := str.contains(skipDates, dStr) or weekR <= -maxWeekR
+dayBars += 1
+
+// swings confirmed on this bar (candidate = swingN bars ago, strict on both sides)
+if dayBars > 2 * swingN
+    bool isSH = true
+    bool isSL = true
+    for k = 1 to swingN
+        if high[swingN] <= high[swingN + k] or high[swingN] <= high[swingN - k]
+            isSH := false
+        if low[swingN] >= low[swingN + k] or low[swingN] >= low[swingN - k]
+            isSL := false
+    if isSH
+        lastSwingHigh := high[swingN]
+    if isSL
+        lastSwingLow := low[swingN]
+
+// premarket levels (wick extremes)
+if inPM
+    psh := na(psh) ? high : math.max(psh, high)
+    psl := na(psl) ? low : math.min(psl, low)
+else if state == S_IDLE and mins >= winStart
+    state := skipToday or na(psh) ? S_DONE : S_WATCH
+    if na(psh) and not skipToday
+        label.new(bar_index, high, "no premarket bars: use a futures chart (MNQ1!, NQ1!)", style = label.style_label_down, size = size.small, color = color.orange, textcolor = color.black)
+
+// ───────────────────────────── state machine
+int  sd = sweepDir(psh, psl, minSweepTk * tick)
+int  startDir = 0
+bool justMarked = false
+bool justTouched = false
+bool enterA = false
+bool placeB = false
+bool brkP1 = dir == 1 ? low < p1 : high > p1
+
+// IN_TRADE (fills of earlier bars are already applied)
+if state == S_IN_TRADE
+    if strategy.position_size == 0
+        state := S_DONE
+    else if useBE and not beDone
+        float fav = dir == 1 ? high - tEntry : tEntry - low
+        if fav >= tRisk
+            beDone := true
+            strategy.exit("SS exit", "SS", stop = strategy.position_avg_price, limit = tTarget)
+
+if not inPM and state == S_WATCH
+    if inWin
+        startDir := sd
+    else if mins >= winStart
+        state := S_DONE
+
+if not inPM and state == S_WAIT_BOS
+    if not inWin
+        state := S_DONE
+    else if sd != 0
+        startDir := sd                       // most recent sweep wins
+    else if brkP1
+        state := S_WATCH
+    else if bar_index - sweepBar > bosTimeout
+        state := S_WATCH
+    else if (dir == 1 ? close > structure : close < structure) and body >= dispMult * avgBody
+        bosBar := bar_index
+        p0 := na
+        for k = bar_index - sweepBar to 0
+            float x = dir == 1 ? high[k] : low[k]
+            if na(p0) or (dir == 1 ? x >= p0 : x <= p0)
+                p0 := x
+                lastExt := bar_index - k
+        frozen := false
+        state := S_MARK
+        alert(syminfo.ticker + " Sweep&Shift: BOS " + (dir == 1 ? "long" : "short") + " setup", alert.freq_once_per_bar_close)
+
+if not inPM and state == S_MARK
+    bool go = true
+    if bar_index > bosBar
+        if not inWin
+            state := S_DONE
+            go := false
+        else if brkP1
+            state := S_WATCH
+            startDir := sd
+            go := false
+        else
+            [np, nl, nf] = legStep(p0, lastExt, frozen, dir, freezeBars)
+            p0 := np
+            lastExt := nl
+            frozen := nf
+    if go and bar_index >= bosBar + fvgConfirm
+        int   lastC = bosBar + fvgConfirm
+        float bestTop = na
+        float bestBot = na
+        int   bestA = na
+        int   bestDist = na
+        for a = sweepBar to lastC - 2
+            int offA = bar_index - a
+            int offC = offA - 2
+            float bot = dir == 1 ? high[offA] : high[offC]
+            float top = dir == 1 ? low[offC] : low[offA]
+            if top > bot and top - bot >= minFvgTk * tick - 1e-9
+                int dist = math.abs(a + 1 - bosBar)
+                if na(bestDist) or dist < bestDist
+                    bestDist := dist
+                    bestTop := top
+                    bestBot := bot
+                    bestA := a
+        if na(bestTop)
+            state := S_WATCH
+        else
+            fvgTop := bestTop
+            fvgBot := bestBot
+            markBar := bar_index
+            state := S_WAIT_PB
+            justMarked := true
+            box.new(bestA, fvgTop, bar_index + pbTimeout, fvgBot, border_color = na, bgcolor = color.new(dir == 1 ? color.teal : color.maroon, 80))
+            if entryMode == "B"
+                placeB := true
+
+if not inPM and state == S_WAIT_PB and not justMarked
+    if entryMode == "A"
+        [np, nl, nf] = legStep(p0, lastExt, frozen, dir, freezeBars)
+        p0 := np
+        lastExt := nl
+        frozen := nf
+        if brkP1
+            state := S_DONE
+        else if not inWin
+            state := S_DONE
+        else if bar_index - markBar > pbTimeout
+            state := S_DONE
+        else if dir == 1 ? low <= fvgTop : high >= fvgBot
+            state := S_WAIT_TRIG
+            justTouched := true
+    else
+        // Mode B: the limit was resting during this bar
+        if strategy.opentrades + strategy.closedtrades > tradesAtPlace
+            state := strategy.position_size != 0 ? S_IN_TRADE : S_DONE
+        else if brkP1
+            strategy.cancel("SS")
+            state := S_DONE
+        else
+            [np, nl, nf] = legStep(p0, lastExt, frozen, dir, freezeBars)
+            p0 := np
+            lastExt := nl
+            frozen := nf
+            placeB := true
+
+if not inPM and state == S_WAIT_TRIG
+    bool ok = true
+    if not justTouched
+        [np, nl, nf] = legStep(p0, lastExt, frozen, dir, freezeBars)
+        p0 := np
+        lastExt := nl
+        frozen := nf
+        if brkP1 or not inWin or bar_index - markBar > pbTimeout
+            state := S_DONE
+            ok := false
+    if ok and (dir == 1 ? close > fvgTop : close < fvgBot)
+        enterA := true
+
+// new setup (sweep) — runs after the state blocks so a fresh sweep overrides an old setup
+if startDir != 0
+    dir := startDir
+    sweepBar := bar_index
+    p1 := dir == 1 ? low : high
+    structure := dir == 1 ? lastSwingHigh : lastSwingLow
+    bosBar := na
+    markBar := na
+    fvgTop := na
+    fvgBot := na
+    lim := na
+    state := na(structure) ? S_WATCH : S_WAIT_BOS
+    alert(syminfo.ticker + " Sweep&Shift: " + (dir == 1 ? "PSL" : "PSH") + " swept", alert.freq_once_per_bar_close)
+
+// Mode A entry at this bar's close
+if enterA
+    float stopPx = p1 - dir * stopBuffer
+    float risk = math.abs(close - stopPx)
+    float tgt = targetR > 0 ? close + dir * targetR * risk : dir == 1 ? psh : psl
+    float reward = dir * (tgt - close)
+    int   qty = risk > 0 ? math.floor(strategy.equity * riskPct / 100 / (risk * syminfo.pointvalue) + 1e-9) : 0
+    string why = eqFilter and dir * (fib(0.5) - close) <= 0 ? "not in discount/premium" : risk <= 0 or reward + 1e-9 < minRR * risk ? "R:R below min" : qty < 1 ? "size 0" : ""
+    if why != ""
+        state := S_DONE
+        label.new(bar_index, dir == 1 ? low : high, "skip: " + why, style = dir == 1 ? label.style_label_up : label.style_label_down, size = size.tiny, color = color.gray, textcolor = color.white)
+    else
+        strategy.entry("SS", dir == 1 ? strategy.long : strategy.short, qty = qty)
+        strategy.exit("SS exit", "SS", stop = stopPx, limit = tgt)
+        state := S_IN_TRADE
+        tEntry := close
+        tStop := stopPx
+        tTarget := tgt
+        tRisk := risk
+        riskDollars := qty * risk * syminfo.pointvalue
+        beDone := false
+        alert(syminfo.ticker + " Sweep&Shift: ENTER " + (dir == 1 ? "LONG" : "SHORT") + " " + str.tostring(qty) + " @ market (~" + str.tostring(close, format.mintick) + ") | STOP " + str.tostring(stopPx, format.mintick) + " | TARGET " + str.tostring(tgt, format.mintick) + " | close at " + str.tostring(flatHH) + ":" + (flatMM < 10 ? "0" : "") + str.tostring(flatMM) + " ET if still open", alert.freq_once_per_bar_close)
+
+// Mode B: (re)price the resting limit for the next bar, or cancel
+if placeB
+    lim := fib(entryFib)
+    float stopB = p1 - dir * stopBuffer
+    float riskB = math.abs(lim - stopB)
+    float tgtB = targetR > 0 ? lim + dir * targetR * riskB : dir == 1 ? psh : psl
+    float rewardB = dir * (tgtB - lim)
+    int   qtyB = riskB > 0 ? math.floor(strategy.equity * riskPct / 100 / (riskB * syminfo.pointvalue) + 1e-9) : 0
+    bool  nextOut = endMins >= winEnd or bar_index + 1 - markBar > pbTimeout
+    if nextOut or riskB <= 0 or rewardB + 1e-9 < minRR * riskB or qtyB < 1
+        strategy.cancel("SS")
+        state := S_DONE
+    else
+        tradesAtPlace := strategy.opentrades + strategy.closedtrades
+        strategy.entry("SS", dir == 1 ? strategy.long : strategy.short, qty = qtyB, limit = lim)
+        strategy.exit("SS exit", "SS", stop = stopB, limit = tgtB)
+        tEntry := lim
+        tStop := stopB
+        tTarget := tgtB
+        tRisk := riskB
+        riskDollars := qtyB * riskB * syminfo.pointvalue
+        beDone := false
+
+// hard flat
+if not inPM and state != S_DONE and state != S_IDLE and endMins >= flatMins
+    if strategy.position_size != 0
+        alert(syminfo.ticker + " Sweep&Shift: TIME EXIT - close your " + (strategy.position_size > 0 ? "LONG" : "SHORT") + " now at market and cancel its stop/target", alert.freq_once_per_bar_close)
+    strategy.close_all(comment = "hard flat")
+    strategy.cancel_all()
+    state := S_DONE
+
+// ───────────────────────────── display
+bool showLv = not na(psh) and mins >= winStart - 5 and mins < flatMins
+plot(showLv ? psh : na, "PSH", color.red, 1, plot.style_linebr)
+plot(showLv ? psl : na, "PSL", color.green, 1, plot.style_linebr)
+bool zoneOn = showFib and (state == S_WAIT_PB or state == S_WAIT_TRIG)
+plot(zoneOn ? fib(0.5) : na, "EQ", color.gray, 1, plot.style_linebr)
+plot(zoneOn ? fib(0.62) : na, "OTE 0.62", color.orange, 1, plot.style_linebr)
+plot(zoneOn ? fib(0.79) : na, "OTE 0.79", color.orange, 1, plot.style_linebr)
+plot(state == S_IN_TRADE ? tStop : na, "Stop", color.red, 2, plot.style_linebr)
+plot(state == S_IN_TRADE ? tTarget : na, "Target", color.lime, 2, plot.style_linebr)
+plotshape(startDir == 1, "Sweep low", shape.triangleup, location.belowbar, color.green, text = "sweep", size = size.tiny)
+plotshape(startDir == -1, "Sweep high", shape.triangledown, location.abovebar, color.red, text = "sweep", size = size.tiny)
+plotshape(not na(bosBar) and bosBar == bar_index, "BOS", shape.diamond, location.abovebar, color.blue, text = "BOS", size = size.tiny)
