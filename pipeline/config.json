@@ -1,0 +1,8 @@
+{
+  "merge": {"mode": "report-only", "low_risk_paths": ["assets/", "contracts/", "recipes/"],
+            "protected_paths": ["shipyard/", "config.json", "rules.json"], "auto_merge_approved_by_owner": false},
+  "host": {"headroom_cpu": 1, "headroom_mem_mb": 2048, "gpu": 0, "vram_mb": 0, "vm_overhead_mem_mb": 1024, "max_vms": 2},
+  "lease": {"start_by_s": 600, "watchdog_every_s": 600},
+  "compare": {"float_tol": 1e-5, "pixel_mean_tol": 0.02},
+  "tools": {"bpy": "5.2.6", "suite": "1"}
+}
