@@ -1,0 +1,10 @@
+{
+  "names":      {"version": 1, "level": "required", "source": "spec: names and allowed collections"},
+  "origin":     {"version": 1, "level": "required", "source": "spec: scale and origin"},
+  "mesh_budget":{"version": 1, "level": "required", "source": "spec: mesh budget"},
+  "materials":  {"version": 1, "level": "required", "source": "spec: materials/textures present"},
+  "bones":      {"version": 1, "level": "required", "source": "spec: matching bone IDs"},
+  "finite":     {"version": 1, "level": "required", "source": "spec: finite transforms"},
+  "anim":       {"version": 1, "level": "required", "source": "spec: animation length and loop tolerance"},
+  "roundtrip":  {"version": 1, "level": "required", "source": "spec: export then import into clean scene"}
+}

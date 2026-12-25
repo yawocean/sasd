@@ -1,0 +1,7 @@
+{
+  "lead":      {"label": "Sonnet 5.5", "effort": "low", "may": ["plan", "dispatch", "brief"]},
+  "workflow":  {"label": "Sonnet 5.5", "effort": "medium", "may": ["propose-rule", "own-improvement-worktree"]},
+  "builder":   {"label": "Opus 5.6", "effort": "medium", "efforts_allowed": ["low", "medium", "high"], "may": ["build-in-own-worktree"]},
+  "utility":   {"label": "Haiku", "effort": null, "may": ["research", "capture", "run-recipe", "draft"]},
+  "reviewer":  {"label": "Sonnet 5.5", "effort": "medium", "may": ["read-evidence", "rerun", "verdict"]}
+}
